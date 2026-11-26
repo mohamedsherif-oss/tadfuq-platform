@@ -1,0 +1,31 @@
+# Local development stack. Production runs on Egypt-hosted infrastructure only
+# (FRA Decree 139): Huawei Cloud Cairo region or a local Tier III data center.
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: tadfuq
+      POSTGRES_USER: tadfuq
+      POSTGRES_PASSWORD: tadfuq-dev-only
+    ports: ["5432:5432"]
+    volumes:
+      - ./db/migrations:/docker-entrypoint-initdb.d:ro
+      - pgdata:/var/lib/postgresql/data
+
+  forecast:
+    build: ./services/forecast
+    ports: ["8000:8000"]
+
+  api:
+    build: ./services/api
+    environment:
+      NODE_ENV: development
+      PORT: "3000"
+      ETA_MODE: mock
+      FORECAST_URL: http://forecast:8000
+      DATABASE_URL: postgres://tadfuq:tadfuq-dev-only@db:5432/tadfuq
+    ports: ["3000:3000"]
+    depends_on: [db, forecast]
+
+volumes:
+  pgdata:

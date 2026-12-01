@@ -29,7 +29,7 @@ export class InMemoryFactoringRegistry implements FactoringRegistry {
   }
   async freeze(invoiceUuid: string, contractRef: string) {
     if (this.frozen.has(invoiceUuid)) throw new Error(`Invoice ${invoiceUuid} is already frozen`);
-    const ref = `FRZ-${contractRef}-${invoiceUuid.slice(0, 8)}`;
+    const ref = `FRZ-${contractRef}-${invoiceUuid.slice(-8)}`;
     this.frozen.set(invoiceUuid, { ref, by: this.factorId });
     return { freezeRef: ref };
   }

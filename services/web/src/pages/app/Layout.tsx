@@ -1,89 +1,86 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import { Navigate, NavLink, Outlet, useNavigate } from 'react-router-dom';
-import { api } from '../../api';
 import { useI18n } from '../../i18n';
-import { nextOnboardingPath, useSession } from '../../session';
+import { useSession } from '../../session';
 import { DemoRibbon, Icon, LangToggle, Loading, Logo } from '../../components/ui';
-
-/** Loads data for a page; `reload` re-runs it. */
-export function useLoad<T>(fn: () => Promise<T>, deps: unknown[]) {
-  const [data, setData] = useState<T>();
-  const [error, setError] = useState<unknown>();
-  const [loading, setLoading] = useState(true);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const run = useCallback(fn, deps);
-  const reload = useCallback(async () => {
-    setLoading(true);
-    try { setData(await run()); setError(undefined); } catch (e) { setError(e); } finally { setLoading(false); }
-  }, [run]);
-  useEffect(() => { void reload(); }, [reload]);
-  return { data, error, loading, reload, setData };
-}
+import { api } from '../../api';
 
 export function AppLayout() {
-  const { t, lang } = useI18n();
+  const { t, tk, lang } = useI18n();
   const s = useSession();
   const nav = useNavigate();
-  const offers = useLoad(() => (s.sme ? api.factoringList(s.sme.id) : Promise.resolve([])), [s.sme?.id]);
-
   if (!s.ready) return <Loading />;
-  if (!s.sme) return <Navigate to={s.token ? '/onboarding/company' : '/'} replace />;
-  const next = nextOnboardingPath(s.sme);
-  if (next !== '/app') return <Navigate to={next} replace />;
-  const openOffers = offers.data?.filter((r) => r.status === 'offered').length ?? 0;
+  if (!s.me) return <Navigate to="/signin" replace />;
+  if (s.me.scope !== 'full') return <Navigate to="/setup" replace />;
+  const sme = s.me.sme;
+  const active = sme?.status === 'active' || sme?.status === 'suspended';
 
-  const links = [
-    { to: '/app', end: true, label: t('navDashboard'), icon: <Icon.chart /> },
-    { to: '/app/invoices', label: t('navInvoices'), icon: <Icon.doc /> },
-    { to: '/app/financing', label: t('navFinancing'), icon: <Icon.cash />, count: openOffers },
-    { to: '/app/suppliers', label: t('navSuppliers'), icon: <Icon.send /> },
-    { to: '/app/activity', label: t('navActivity'), icon: <Icon.list /> },
-    { to: '/app/settings', label: t('navSettings'), icon: <Icon.gear /> },
+  const links: { to: string; label: string; icon: ReactNode; end?: boolean; show: boolean }[] = [
+    { to: '/app', end: true, label: t('pHome'), icon: <Icon.home />, show: active },
+    { to: '/app/application', label: t('pApplication'), icon: <Icon.clip />, show: !active },
+    { to: '/app/invoices', label: t('pInvoices'), icon: <Icon.doc />, show: Boolean(sme) },
+    { to: '/app/advances', label: t('pAdvances'), icon: <Icon.cash />, show: active },
+    { to: '/app/cashflow', label: t('pCashflow'), icon: <Icon.chart />, show: active },
+    { to: '/app/suppliers', label: t('pSuppliers'), icon: <Icon.send />, show: active },
+    { to: '/app/advisory', label: t('pAdvisory'), icon: <Icon.scale />, show: Boolean(sme) },
+    { to: '/app/account', label: t('pAccount'), icon: <Icon.user />, show: true },
+    { to: '/app/activity', label: t('pActivity'), icon: <Icon.list />, show: Boolean(sme) },
   ];
 
   return (
     <>
       <DemoRibbon />
+      {s.idleWarning && (
+        <div className="sheet" role="alertdialog" aria-modal="true">
+          <div className="dialog" style={{ width: 'min(420px,100%)' }}>
+            <h2>{t('stillThere')}</h2><p>{t('stillThereText')}</p>
+            <button className="btn" onClick={s.touch}>{t('stayIn')}</button>
+          </div>
+        </div>
+      )}
       <div className="app">
         <aside className="side">
-          <Logo light to="/app" />
+          <Logo light to={active ? '/app' : '/app/application'} />
           <nav className="nav" aria-label="Main">
-            {links.map((l) => (
-              <NavLink key={l.to} to={l.to} end={l.end} className={({ isActive }) => (isActive ? 'active' : '')}>
-                {l.icon}{l.label}{l.count ? <span className="count">{l.count}</span> : null}
-              </NavLink>
+            {links.filter((l) => l.show).map((l) => (
+              <NavLink key={l.to} to={l.to} end={l.end} className={({ isActive }) => (isActive ? 'active' : '')}>{l.icon}{l.label}</NavLink>
             ))}
           </nav>
           <div className="co">
-            <div><b>{s.sme.legalName}</b>{s.user?.fullName}</div>
-            <span className="small">{t('synced', { time: new Date().toLocaleTimeString(lang === 'ar' ? 'ar-EG-u-nu-latn' : 'en-GB', { hour: '2-digit', minute: '2-digit' }) })}</span>
+            <div><b>{sme?.legalName ?? s.me.user.mobile}</b>{s.me.user.fullName}</div>
+            {sme?.status && <span className="small">{tk(`co_${sme.status}`)}</span>}
             <div className="row">
               <LangToggle light />
-              <button className="btn sm link" onClick={() => { s.signOut(); nav('/'); }}>{t('signOut')}</button>
+              <button className="btn sm link" onClick={async () => { await s.signOut(); nav('/'); }}>{t('signOut')}</button>
             </div>
           </div>
         </aside>
         <main className="main">
-          <Outlet context={{ refreshOffers: offers.reload }} />
+          <span className="mobile-only row" style={{ justifyContent: 'flex-end' }}><LangToggle /></span>
+          <Outlet />
         </main>
       </div>
+      <SyncLang lang={lang} />
     </>
   );
 }
 
-export function PageTop({ title, sub, children }: { title: string; sub?: string; children?: React.ReactNode }) {
-  const { t } = useI18n();
+/** Saves the language to the profile so SMS messages follow it. */
+function SyncLang({ lang }: { lang: string }) {
+  const s = useSession();
+  const current = s.me?.user.lang;
+  useEffect(() => {
+    if (current && current !== lang) void api.setLang(lang).then(() => s.refresh()).catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lang, current]);
+  return null;
+}
+
+export function PageTop({ title, sub, children }: { title: string; sub?: string; children?: ReactNode }) {
   return (
     <div className="top">
-      <div className="stack" style={{ gap: 6 }}>
-        <h1>{title}</h1>
-        {sub && <p className="sub">{sub}</p>}
-      </div>
-      <div className="row">
-        {children}
-        <span className="mobile-only"><LangToggle /></span>
-        <span className="sr-only">{t('brand')}</span>
-      </div>
+      <div className="stack" style={{ gap: 6 }}><h1>{title}</h1>{sub && <p className="sub">{sub}</p>}</div>
+      {children && <div className="row">{children}</div>}
     </div>
   );
 }

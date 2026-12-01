@@ -69,28 +69,32 @@ nginx -t && systemctl reload nginx && ufw allow 8080/tcp
 ```
 
 Demo mode switches on when `NODE_ENV` is not `production` and `ETA_MODE=mock`:
-- the SMS code is always `123456` and is shown on screen;
-- e-KYC, ETA, bank feed, FRA registry, loan core and payments are mocks;
-- any company that registers gets a year of fictional ETA invoices and bank payments under its own name and tax number, so the whole journey works live;
-- "Explore the demo company" on the landing page opens the seeded company, Nile Snacks Co., without registering;
+- every SMS, email and signing code is `123456`; the "Demo" button (bottom corner) shows the inbox and the controls that stand in for staff (approve an application, send the test transfer, pay out, record a repayment, issue a credit note);
+- e-KYC, ETA, bank feed, FRA registry, e-signature, SMS/email, loan core and payments are mocks;
+- any company that signs up gets a year of fictional ETA invoices under its own tax number; tax numbers 900000001/2/3 show the "not eligible" reasons (low turnover, short history, no invoices);
 - everything is in memory, so restarting the API resets the demo.
 
-Sample buttons on each onboarding step (IBAN, national ID, ID photos, ETA credentials) let a presenter go through registration in about two minutes without real documents. Live camera capture needs HTTPS; over plain HTTP the portal falls back to photo upload.
+Demo companies (password `Nile river at dawn 2026`, or "Sign in with SMS" with code 123456):
 
-## Portal sign-up and e-KYC API
-
-| Method | Path | Purpose |
+| Company | Mobile | Shows |
 | --- | --- | --- |
-| POST | `/auth/register` | Name, Egyptian mobile, email, password; sends an SMS code |
-| POST | `/auth/verify-otp` | Checks the code (5 tries, 5 minutes); returns a session token |
-| POST | `/auth/login` | Mobile or email + password |
-| GET | `/me` | The signed-in user and their company |
-| POST | `/smes/:id/kyc/sessions` | Starts e-KYC for the legal representative (14-digit national ID) |
-| POST | `/kyc/sessions/:id/images` | ID front, ID back, selfie (data URL; only the SHA-256 is kept) |
-| POST | `/kyc/sessions/:id/complete` | Runs the provider's checks and sets the company's KYC status |
-| POST | `/smes/:id/eta/connect` | Stores ETA credentials, imports 13 months of e-invoices, matches bank payments |
-| GET | `/smes/:id/bank/balance` | Balance from the bank feed (opening balance for the forecast) |
-| GET | `/smes/:id/factoring`, `/suppliers`, `/supplier-payments`, `/activity` | Lists for the portal |
+| Atlas | 010 1234 5678 | First sign-in (no password yet), a dilution after a credit note |
+| Pyramid Foods | listed in the Demo panel | 13 days overdue, late interest, a partial payment |
+| Horizon | listed in the Demo panel | Default: financing paused, other advances accelerated |
+| Lotus | listed in the Demo panel | Application in review |
+| Nile Snacks | 010 9998 8877 | Factoring model (invoice discounting) instead of advances |
+
+## Customer portal (merged platform, Stage 1)
+
+The portal follows the Limitless Finance System Manual v2.0 (front office), merged with Tadfuq's cash-flow forecast and supplier payments. Each company is set up on one of two models, chosen at the credit decision:
+- **Advance** against invoices: advance rate 50–95%, fee 2.5% per 30 days charged by the day (minimum one day), terms 30/45/60/90 days.
+- **Factoring**: invoices graded by the credit engine (65% buyer, 35% seller), discount and fee taken upfront, the buyer pays at the due date.
+
+Both share late interest (3% a month, daily), payment allocation (dilution, late interest, fee, principal), reminders, default at 90 days past due, the FRA registry freeze before payout and maker-checker on payout.
+
+Journey: public website (home, how it works, pricing calculator, FAQ, security, advisory, contact, complaints) → first sign-in by SMS → password and second step (FRA Decision 140: SMS + location, SMS + selfie or email + location) → six-step application (ETA link and proposed limit, payout account with a test transfer, documents, owners, e-KYC, submit) → credit decision → finance invoices in four steps with an EN/AR agreement, a SHA-256 fingerprint and hold-to-sign → advances, repayments, cash flow, suppliers, advisory, account, activity. All endpoints are under `/portal`, `/public` and `/demo` (see `services/api/src/routes`).
+
+The back office (staff roles, credit approval, payout batches, collections, FRA reports, accounting) is Stage 2 and 3.
 
 ## Demo walkthrough
 

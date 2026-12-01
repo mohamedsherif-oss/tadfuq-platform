@@ -23,7 +23,7 @@ docs/               CONTEXT.md (background and decisions)
 
 ```bash
 cd services/api && npm install && npm run dev      # seeds demo SME "Nile Snacks Co."
-cd services/api && npm test && npm run typecheck   # 25 tests
+cd services/api && npm test && npm run typecheck   # 34 tests
 cd services/forecast && pip install -r requirements-dev.txt && pytest   # 5 tests
 cd services/web && npm install && npm run dev       # portal on :5173, /api proxied to :3000
 cd services/web && npm run build                    # typecheck + production build
@@ -70,7 +70,7 @@ Buyer limits EGP 5m / 2m / 0.5m. These are planning assumptions; the head of cre
 ## Where things stand and what's next
 
 Done: starter codebase (this repo), clickable demo, demo video, design docs (links in `docs/CONTEXT.md`).
-Done (Dec 2026): SME Portal web app (EN/AR) with the full journey: landing, registration with SMS OTP, company details, e-KYC (national ID + selfie, mock provider), ETA + bank connection, cash-flow dashboard, invoices, financing offer and payout, supplier payments with maker-checker, activity log. Deployment files in `deploy/` target Moe's VPS (Contabo, EU, shared with ERPNext) on port 8080, fictional data only.
+Done (Dec 2026): SME Portal web app (EN/AR) with the full journey: landing, registration with SMS OTP, company details, e-KYC (national ID + selfie, mock provider), ETA + bank connection, cash-flow dashboard, invoices, financing offer and payout, supplier payments with maker-checker, activity log. Then (Dec 2026, branch demo/sme-portal) the portal was rebuilt on the Limitless Finance System Manual v2.0 front office, merged with Tadfuq: advance or factoring per client, FRA Decision 140 sign-in, six-step application, e-signed advances, late interest, dilution, default, complaints, advisory; demo personas in `src/seed.ts`. Back office (Stage 2: staff, credit, payouts, collections; Stage 3: FRA reports, concentration, Odoo, AML, audit UI) is next. Deployment files in `deploy/` target Moe's VPS (Contabo, EU, shared with ERPNext) on port 8080, fictional data only.
 
 Next, in order:
 1. **Investor demo (mid-December 2026):** a web front end for the SME Portal running on this API (cash flow, invoices, financing, pay suppliers), plus an Ops Console view where an analyst approves the request. Host cheaply (Hetzner or similar) with seeded demo data. If ETA pre-production credentials for Premium Food Industries arrive, sync real invoices with buyer names masked.

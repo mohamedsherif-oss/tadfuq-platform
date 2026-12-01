@@ -156,7 +156,7 @@ export async function seedPlatformDemo(deps: Deps) {
     }
     if (p.key === 'horizon') {
       await past(['INV-14'], 30, 90);
-      const d = await past(['INV-4'], 160, 60);
+      const d = await past(['INV-15'], 160, 60);           // the kiosk distributor's invoice: its watchlisting doesn't block other demos
       await advances.refresh(today, 'system:jobs');
       await advances.declareDefault(d.id, 'Unpaid 90 days after the repayment date', 'system:jobs');
     }

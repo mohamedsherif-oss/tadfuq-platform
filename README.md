@@ -79,9 +79,9 @@ Demo companies (password `Nile river at dawn 2026`, or "Sign in with SMS" with c
 | Company | Mobile | Shows |
 | --- | --- | --- |
 | Atlas | 010 1234 5678 | First sign-in (no password yet), a dilution after a credit note |
-| Pyramid Foods | listed in the Demo panel | 13 days overdue, late interest, a partial payment |
-| Horizon | listed in the Demo panel | Default: financing paused, other advances accelerated |
-| Lotus | listed in the Demo panel | Application in review |
+| Pyramid Foods | 010 5556 6677 | 13 days overdue, late interest, a partial payment |
+| Horizon | 010 6667 7788 | Default: financing paused, other advances accelerated |
+| Lotus | 011 1222 3344 | Application in review |
 | Nile Snacks | 010 9998 8877 | Factoring model (invoice discounting) instead of advances |
 
 ## Customer portal (merged platform, Stage 1)

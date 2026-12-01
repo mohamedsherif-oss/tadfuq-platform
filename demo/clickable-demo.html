@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tadfuq SME Portal</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600&display=swap">
+<style>
+/* VOICE work: a shipped fintech product an SME owner uses every morning
+   IDEA the bank-statement-meets-weather-forecast: cash ahead, with the storm marked
+   PICTURE the 90-day cash forecast band with the gap below the safety line, drawn large
+   COLOUR white ground, Tadfuq navy #14213D, Tadfuq blue #1F5FA8, danger red for the gap
+   TYPE Space Grotesk 700 for figures and titles + Inter for everything else
+   LAYOUT sidebar + main on laptop; on phone, tabs on top then title, chart, actions */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d1424);--panel:light-dark(#f5f7fb,#141d31);--ink:light-dark(#14213D,#e9eef8);--soft:light-dark(#55607a,#a6b0c6);--line:light-dark(#e2e7f0,#243150);--blue:light-dark(#1F5FA8,#6aa4ec);--band:light-dark(#d6e4f5,#1e3354);--red:light-dark(#c8362b,#ff7a6e);--redbg:light-dark(#fdecea,#3a1a1c);--green:light-dark(#137a46,#5fd39a);--greenbg:light-dark(#e6f5ec,#123a26);--side:#14213D}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--ink);font:15px/1.5 Inter,Arial,sans-serif;overflow-x:clip}
+h1,h2,h3,.num{font-family:"Space Grotesk",Arial,sans-serif;letter-spacing:-.02em}
+.app{display:grid;grid-template-columns:232px minmax(0,1fr);min-height:100%}
+.side{background:var(--side);color:#e9eef8;padding:22px 16px;display:flex;flex-direction:column;gap:6px}
+.brand{display:flex;align-items:center;gap:10px;font:700 22px "Space Grotesk",Arial,sans-serif;margin:0 6px 18px}
+.brand svg{flex:none}
+.nav a{display:flex;align-items:center;gap:10px;padding:11px 12px;border-radius:10px;color:#c9d3e6;text-decoration:none;font-weight:500}
+.nav a:hover{background:#1f2f55;color:#fff}
+.nav a[aria-current=page]{background:#1F5FA8;color:#fff}
+.nav .count{margin-left:auto;background:#c8362b;color:#fff;border-radius:99px;font-size:12px;padding:0 8px}
+.co{margin-top:auto;padding:12px;border-radius:12px;background:#1b2a4c;font-size:13px;color:#c9d3e6}
+.co b{display:block;color:#fff;font-size:14px}
+main{padding:22px clamp(16px,3vw,40px) 40px;display:flex;flex-direction:column;gap:20px}
+.top{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;justify-content:space-between}
+.sync{font-size:13px;color:var(--soft);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--green);display:inline-block}
+.tag{font-size:12px;border:1px solid var(--line);border-radius:99px;padding:2px 10px;color:var(--soft)}
+h1{font-size:clamp(26px,3.4vw,38px);line-height:1.08;margin:0;text-wrap:balance}
+h2{font-size:22px;margin:0}
+.sub{color:var(--soft);margin:6px 0 0;max-width:70ch}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(10.5em,1fr));gap:12px}
+.kpi{background:var(--panel);border-radius:14px;padding:14px 16px}
+.kpi span{font-size:13px;color:var(--soft)}
+.kpi .num{display:block;font-size:clamp(20px,2.2vw,26px);font-weight:700;white-space:nowrap}
+.kpi .bad{color:var(--red)}.kpi .good{color:var(--green)}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:20px;align-items:start}
+.card{background:var(--bg);border:1px solid var(--line);border-radius:16px;padding:18px}
+.fig{position:relative;height:340px}.fig svg{position:absolute;inset:0;width:100%;height:100%}
+svg text{font:12.5px Inter,Arial,sans-serif;fill:var(--soft);paint-order:stroke;stroke:var(--bg);stroke-width:4px}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;color:var(--soft);margin-top:8px}
+.legend i{display:inline-block;width:18px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+.alert{border-radius:16px;padding:18px;background:var(--redbg);display:flex;flex-direction:column;gap:12px}
+.alert.ok{background:var(--greenbg)}
+.alert h3{margin:0;font-size:19px}
+.alert p{margin:0}
+.btn{appearance:none;border:0;border-radius:10px;min-height:44px;padding:10px 16px;font:600 15px Inter,Arial,sans-serif;background:var(--blue);color:#fff;cursor:pointer}
+.btn:hover{filter:brightness(1.08)}.btn:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid #f2b53a;outline-offset:2px}
+.btn.ghost{background:transparent;color:var(--blue);border:1.5px solid var(--blue)}
+.btn:disabled{opacity:.45;cursor:not-allowed;filter:none}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse}
+th{font-size:13px;font-weight:600;color:var(--soft);text-align:left;padding:10px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:12px 10px;border-bottom:1px solid var(--line);vertical-align:middle}
+td.r,th.r{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.who b{display:block}.who small{color:var(--soft)}
+.pill{display:inline-block;font-size:12.5px;font-weight:600;border-radius:99px;padding:3px 10px;white-space:nowrap}
+.pA{background:var(--greenbg);color:var(--green)}.pC{background:light-dark(#fff3d6,#3a2e12);color:light-dark(#8a5a00,#f2c66b)}.pX{background:var(--redbg);color:var(--red)}.pF{background:var(--band);color:var(--blue)}
+input[type=checkbox]{width:20px;height:20px;accent-color:var(--blue)}
+.note{font-size:13px;color:var(--soft)}
+.sheet{position:fixed;inset:0;background:rgba(10,16,30,.55);display:none;align-items:center;justify-content:center;padding:16px;z-index:5}
+.sheet.open{display:flex}
+.dialog{background:var(--bg);border-radius:18px;width:min(620px,100%);max-height:92vh;overflow:auto;padding:22px;display:flex;flex-direction:column;gap:14px}
+.line{display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-bottom:1px dashed var(--line)}
+.line b{white-space:nowrap;font-variant-numeric:tabular-nums}
+.big{font:700 clamp(28px,4vw,40px)/1 "Space Grotesk",Arial,sans-serif;color:var(--green)}
+.steps{list-style:none;margin:0;padding:0;display:grid;gap:10px}
+.steps li{display:flex;gap:12px;align-items:center;color:var(--soft)}
+.steps li .s{width:26px;height:26px;border-radius:50%;border:2px solid var(--line);flex:none;display:grid;place-items:center;font-size:14px}
+.steps li.done{color:var(--ink)}.steps li.done .s{background:var(--green);border-color:var(--green);color:#fff}
+.steps li.run .s{border-color:var(--blue);border-top-color:transparent;animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:12px 18px;border-radius:12px;font-weight:500;display:none;z-index:6;max-width:calc(100% - 32px)}
+.why{font-size:13px;color:var(--red)}
+.view{display:none;flex-direction:column;gap:20px}.view.on{display:flex}
+@media (prefers-reduced-motion:reduce){.steps li.run .s{animation:none}}
+@media(max-width:980px){.grid2{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:760px){.app{grid-template-columns:minmax(0,1fr)}.side{flex-direction:row;flex-wrap:wrap;align-items:center;padding:12px 16px;gap:4px}.brand{margin:0 12px 0 0;font-size:19px}.nav{display:flex;flex-wrap:wrap;gap:4px}.nav a{padding:8px 10px}.co{display:none}.fig{height:280px}}
+@media(max-width:600px){table{font-size:13px}td,th{padding:8px 6px}.hide-s{display:none}.st{min-width:150px}}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="brand"><svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><rect width="30" height="30" rx="8" fill="#1F5FA8"/><path d="M5 19c4-8 8-8 10-3s6 5 10-3" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"/></svg>Tadfuq</div>
+    <nav class="nav" aria-label="Main">
+      <a href="#dashboard" data-v="dashboard">Cash flow</a>
+      <a href="#invoices" data-v="invoices">Invoices <span class="count" id="nInv"></span></a>
+      <a href="#payments" data-v="payments">Pay suppliers <span class="count" id="nPay"></span></a>
+      <a href="#financing" data-v="financing">Financing</a>
+    </nav>
+    <div class="co"><b>Nile Snacks Co.</b>Tax no. 200000001 · KYC verified</div>
+  </aside>
+  <main>
+    <div class="top">
+      <div class="sync"><span class="dot"></span>Synced with ETA e-invoicing at 09:12 · 26 Nov 2026 <span class="tag">Demo · fictional company and figures</span></div>
+      <button class="btn ghost" id="reset" type="button">Reset demo</button>
+    </div>
+
+    <section class="view" id="v-dashboard">
+      <div>
+        <h1 id="headline">Cash flow</h1>
+        <p class="sub" id="subline"></p>
+      </div>
+      <div class="kpis" id="kpis"></div>
+      <div class="grid2">
+        <div class="card">
+          <div class="row" style="justify-content:space-between"><h2>Next 90 days</h2><span class="note">Forecast from your invoices, bills and each buyer's payment habits</span></div>
+          <div class="fig" id="fig"><svg id="chart" role="img" aria-label="90-day cash forecast"></svg></div>
+          <div class="legend"><span><i style="background:var(--blue)"></i>Expected balance</span><span><i style="background:var(--band)"></i>Likely range</span><span><i style="background:var(--redbg);border:1.5px dashed var(--red)"></i>Below your EGP 50,000 safety buffer</span></div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:14px">
+          <div class="alert" id="alert"></div>
+          <div class="card">
+            <h3 style="margin:0 0 8px;font-size:17px">What drives the forecast</h3>
+            <div id="drivers" class="note" style="font-size:14px;color:var(--ink)"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="view" id="v-invoices">
+      <div><h1>Invoices you are owed</h1><p class="sub">Pulled from the ETA. Tick invoices to get paid now; Tadfuq checks each one and prices it in seconds.</p></div>
+      <div class="card">
+        <div class="scroll"><table>
+          <thead><tr><th></th><th>Invoice · buyer</th><th class="hide-s">Due</th><th class="hide-s">Buyer usually pays</th><th class="r">Amount</th><th>Status</th></tr></thead>
+          <tbody id="invRows"></tbody>
+        </table></div>
+        <div class="row" style="justify-content:space-between;margin-top:14px"><span class="note" id="selNote">Select invoices to see an offer.</span><button class="btn" id="getOffer" type="button" disabled>Get offer</button></div>
+      </div>
+    </section>
+
+    <section class="view" id="v-payments">
+      <div><h1>Pay your suppliers</h1><p class="sub">Bills from the ETA. Pay from your own account, or let Tadfuq pay the supplier now and repay later. Payments of EGP 100,000 or more need two approvers.</p></div>
+      <div class="card"><div class="scroll"><table>
+        <thead><tr><th>Bill · supplier</th><th class="hide-s">Due</th><th class="r">Amount</th><th>Action</th></tr></thead>
+        <tbody id="payRows"></tbody>
+      </table></div></div>
+    </section>
+
+    <section class="view" id="v-financing">
+      <div><h1>Your financing</h1><p class="sub">Every deal is booked, its invoices frozen on the FRA factoring registry, and the advance paid to your account.</p></div>
+      <div class="card"><div class="scroll"><table>
+        <thead><tr><th>Deal</th><th class="hide-s">Type</th><th class="r">Received</th><th class="r">Cost</th><th class="hide-s">Settles</th><th>Status</th></tr></thead>
+        <tbody id="dealRows"></tbody>
+      </table></div><p class="note" id="noDeals" style="margin:12px 0 0">No financing yet. Start from an invoice or from the cash-gap alert.</p></div>
+    </section>
+  </main>
+</div>
+
+<div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="dTitle"><div class="dialog" id="dialog"></div></div>
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+{
+const T0 = Date.UTC(2026, 10, 26), DAY = 864e5, H = 90, OPEN = 150000, BUFFER = 50000;
+const COF = 0.24, MARGIN = { A: 0.04, B: 0.06, C: 0.09 }, ADV = { A: 0.9, B: 0.85, C: 0.75 };
+const idx = s => Math.round((Date.parse(s + 'T00:00:00Z') - T0) / DAY);
+const dt = i => new Date(T0 + i * DAY);
+const dShort = i => dt(i).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+const dLong = i => dt(i).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+const egp = n => (n < 0 ? '−' : '') + 'EGP ' + Math.round(Math.abs(n)).toLocaleString('en-US');
+const egp2 = n => 'EGP ' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const k = n => (n < 0 ? '−' : '') + 'EGP ' + Math.round(Math.abs(n) / 1000) + 'k';
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+const BUYERS = {
+  hyper: { name: 'Delta Hypermarkets', delay: 3, history: '8 invoices, paid 3 days late on average' },
+  chain: { name: 'Cairo Retail Chain', delay: 20, history: '6 invoices, paid 20 days late on average' },
+  kiosk: { name: 'Kiosk Distributors', delay: 78, history: 'One invoice 80 days overdue' }
+};
+const INV = [
+  { id: 'INV-2026-101', b: 'hyper', amt: 430000, note: 'EGP 450,000 less a 20,000 credit note', due: '2027-01-05', grade: 'A' },
+  { id: 'INV-2026-102', b: 'chain', amt: 300000, due: '2027-02-14', grade: 'C' },
+  { id: 'INV-2026-103', b: 'kiosk', amt: 80000, due: '2026-12-21', grade: null, why: 'Buyer has an unpaid invoice 80 days overdue' },
+  { id: 'INV-16', b: 'kiosk', amt: 70000, due: '2026-09-07', grade: null, overdue: true, why: 'Overdue by 80 days and issued more than 90 days ago' }
+];
+const BILLS = [
+  { id: 'SUP-2026-501', sup: 'Packaging Supplies', amt: 250000, due: '2026-12-11', grade: 'B', repay: '2027-01-25' },
+  { id: 'SUP-2026-502', sup: 'Packaging Supplies', amt: 120000, due: '2027-01-08', grade: 'B', repay: '2027-02-20' }
+];
+const SALARY = 180000;
+
+function price(inv) {
+  const rate = COF + MARGIN[inv.grade], adv = Math.round(inv.amt * ADV[inv.grade]), days = idx(inv.due);
+  const disc = Math.round(adv * rate * days / 365 * 100) / 100, fee = Math.max(250, Math.round(adv * 0.005));
+  return { rate, adv, days, disc, fee, payout: Math.round((adv - disc - fee) * 100) / 100, reserve: inv.amt - adv };
+}
+function priceBill(b) {
+  const rate = COF + MARGIN[b.grade], days = idx(b.repay);
+  const disc = Math.round(b.amt * rate * days / 365 * 100) / 100, fee = Math.max(250, Math.round(b.amt * 0.005));
+  return { rate, days, disc, fee, repay: b.amt + disc + fee };
+}
+
+let S;
+function fresh() { return { financed: {}, bills: {}, deals: [], sel: {} }; }
+try { S = JSON.parse(sessionStorage.getItem('tadfuq-demo')) || fresh(); } catch (e) { S = fresh(); }
+const save = () => { try { sessionStorage.setItem('tadfuq-demo', JSON.stringify(S)); } catch (e) {} };
+
+function series() {
+  const p50 = new Array(H + 1).fill(0), p10 = new Array(H + 1).fill(0), p90 = new Array(H + 1).fill(0);
+  const add = (arr, i, v) => { if (i <= H) arr[Math.max(0, i)] += v; };
+  const all = (i, v) => { add(p50, i, v); add(p10, i, v); add(p90, i, v); };
+  for (const inv of INV) {
+    const due = idx(inv.due), d = BUYERS[inv.b].delay;
+    if (S.financed[inv.id]) { const p = price(inv); all(0, p.payout); add(p50, due + d, p.reserve); add(p10, due + d + 15, p.reserve); add(p90, due, p.reserve); continue; }
+    if (inv.overdue) { add(p90, 45, inv.amt); continue; }
+    add(p50, due + d, inv.amt); add(p10, due + d + 15, inv.amt); add(p90, due, inv.amt);
+  }
+  for (const b of BILLS) {
+    const st = S.bills[b.id];
+    if (st && st.mode === 'finance' && st.status !== 'pending') { all(idx(b.repay), -priceBill(b).repay); continue; }
+    all(st && st.status !== 'pending' ? 2 : idx(b.due), -b.amt);
+  }
+  for (let i = 0; i <= H; i++) if (dt(i).getUTCDate() === 25) all(i, -SALARY);
+  const cum = a => { let c = OPEN; return a.map(v => (c += v)); };
+  return { p50: cum(p50), p10: cum(p10), p90: cum(p90) };
+}
+function gaps(p) {
+  const out = []; let i = 0;
+  while (i <= H) { if (p[i] < BUFFER) { let j = i; while (j < H && p[j + 1] < BUFFER) j++; const low = Math.min(...p.slice(i, j + 1)); out.push({ s: i, e: j, low, short: BUFFER - low }); i = j + 1; } else i++; }
+  return out;
+}
+
+const $ = id => document.getElementById(id);
+function draw() {
+  const svg = $('chart'), W = svg.clientWidth, Hh = svg.clientHeight; if (!W) return;
+  const { p10, p50, p90 } = series(), m = { l: W < 520 ? 70 : 82, r: 14, t: 16, b: 30 };
+  const lo = Math.min(...p10, 0) - 40000, hi = Math.max(...p90, BUFFER) + 40000;
+  const x = i => m.l + i / H * (W - m.l - m.r), y = v => m.t + (hi - v) / (hi - lo) * (Hh - m.t - m.b);
+  const step = W < 520 ? 200000 : 100000, ticks = [];
+  for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) ticks.push(v);
+  const months = []; for (let i = 12; i <= H; i++) if (dt(i).getUTCDate() === 1) months.push(i);
+  const path = a => a.map((v, i) => (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(v).toFixed(1)).join('');
+  const band = path(p90) + p10.slice().reverse().map((v, j) => 'L' + x(H - j).toFixed(1) + ' ' + y(v).toFixed(1)).join('') + 'Z';
+  const g = gaps(p50);
+  const red = g.map(q => `<rect x="${x(q.s)}" y="${y(BUFFER)}" width="${Math.max(2, x(q.e + 1 > H ? H : q.e + 1) - x(q.s))}" height="${y(lo) - y(BUFFER)}" fill="var(--redbg)"/>`).join('');
+  const minI = p50.indexOf(Math.min(...p50)), mv = p50[minI];
+  const ax = x(minI), ay = y(mv), right = ax > W * 0.6;
+  svg.innerHTML =
+    ticks.map(v => `<line x1="${m.l}" x2="${W - m.r}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${m.l - 8}" y="${y(v) + 4}" text-anchor="end">${k(v)}</text>`).join('') +
+    red +
+    `<path d="${band}" fill="var(--band)" opacity=".75"/>` +
+    `<line x1="${m.l}" x2="${W - m.r}" y1="${y(BUFFER)}" y2="${y(BUFFER)}" stroke="var(--red)" stroke-dasharray="5 4" stroke-width="1.5"/>` +
+    `<line x1="${m.l}" x2="${W - m.r}" y1="${y(0)}" y2="${y(0)}" stroke="var(--soft)" stroke-width="1"/>` +
+    `<path d="${path(p50)}" fill="none" stroke="var(--blue)" stroke-width="2.5" stroke-linejoin="round"/>` +
+    months.map(i => `<text x="${x(i)}" y="${Hh - 8}" text-anchor="middle">${dt(i).toLocaleDateString('en-GB', { month: 'short', timeZone: 'UTC' })}</text>`).join('') +
+    `<text x="${x(0)}" y="${Hh - 8}">Today</text>` +
+    (mv < BUFFER ? `<circle cx="${ax}" cy="${ay}" r="5" fill="var(--red)"/><text x="${ax + (right ? -10 : 10)}" y="${ay + 18}" text-anchor="${right ? 'end' : 'start'}" style="fill:var(--red);font-weight:600">Lowest ${k(mv)} · ${dShort(minI)}</text>` : '');
+}
+
+function dashboard() {
+  const { p50 } = series(), g = gaps(p50), first = g[0];
+  const owed = INV.filter(i => !S.financed[i.id]).reduce((a, i) => a + i.amt, 0);
+  const owe = BILLS.filter(b => !(S.bills[b.id] && S.bills[b.id].status !== 'pending')).reduce((a, b) => a + b.amt, 0);
+  const cashNow = p50[0], low = Math.min(...p50);
+  $('headline').textContent = first ? `Cash gap ahead: ${k(first.short)} short from ${dShort(first.s)}` : 'Your cash stays above your safety buffer for 90 days';
+  const canCover = INV.filter(i => i.grade && !S.financed[i.id]).map(i => BUYERS[i.b].name);
+  $('subline').textContent = first ? `Your balance is expected to fall below your EGP 50,000 buffer on ${dLong(first.s)}${g.length > 1 ? `, and again on ${dLong(g[1].s)}` : ''}. ${canCover.length ? `Your invoices to ${canCover.join(' and ')} can cover it.` : 'Paying a supplier bill later can help close it.'}` : 'Financing in place covers the gaps the forecast found. Check again after the next ETA sync.';
+  const kp = [['Cash today', egp(cashNow), ''], ['Lowest point, next 90 days', egp(low), low < BUFFER ? 'bad' : 'good'], ['Owed to you', egp(owed), ''], ['You owe suppliers', egp(owe), '']];
+  $('kpis').innerHTML = kp.map(([l, v, c]) => `<div class="kpi"><span>${l}</span><b class="num ${c}">${v}</b></div>`).join('');
+  const recs = INV.filter(i => i.grade && !S.financed[i.id] && idx(i.due) + BUYERS[i.b].delay >= (first ? first.s : 0));
+  const a = $('alert');
+  if (first && recs.length) {
+    const cover = recs.reduce((s, i) => s + price(i).payout, 0);
+    a.className = 'alert';
+    a.innerHTML = `<h3>Cover the gap before it hits</h3><p>Get paid now on ${recs.length === 1 ? 'one invoice' : recs.length + ' invoices'} instead of waiting for your buyers. You would receive <b>${egp(cover)}</b> within 48 hours.</p><p class="note" style="color:inherit">${recs.map(i => `${esc(i.id)} · ${esc(BUYERS[i.b].name)}`).join('<br>')}</p><div class="row"><button class="btn" type="button" id="cover">See offer</button><a class="btn ghost" href="#invoices" style="text-decoration:none;display:inline-flex;align-items:center">Choose invoices</a></div>`;
+    $('cover').onclick = () => { S.sel = {}; recs.forEach(i => (S.sel[i.id] = true)); offer(); };
+  } else if (first) {
+    a.className = 'alert';
+    a.innerHTML = `<h3>A smaller gap remains</h3><p>Your lowest point is ${egp(low)} on ${dShort(p50.indexOf(low))}. Consider financing a supplier bill so you pay it later.</p><a class="btn ghost" href="#payments" style="text-decoration:none;display:inline-flex;align-items:center;align-self:flex-start">Pay suppliers</a>`;
+  } else {
+    a.className = 'alert ok';
+    a.innerHTML = `<h3>You're covered</h3><p>Your balance stays above your EGP 50,000 buffer for the next 90 days.</p>`;
+  }
+  $('drivers').innerHTML = [
+    ['Salaries', `${egp(SALARY)} on the 25th of each month`],
+    ['Delta Hypermarkets', BUYERS.hyper.history],
+    ['Cairo Retail Chain', BUYERS.chain.history],
+    ['Kiosk Distributors', BUYERS.kiosk.history + ': not counted in the expected balance'],
+    ['Packaging Supplies', 'Bills due 11 Dec and 8 Jan']
+  ].map(([t, d]) => `<div class="line"><span>${t}</span><span class="note" style="text-align:right">${d}</span></div>`).join('');
+  draw();
+}
+
+function invoices() {
+  $('invRows').innerHTML = INV.map(inv => {
+    const b = BUYERS[inv.b], fin = S.financed[inv.id], ok = inv.grade && !fin;
+    const exp = idx(inv.due) + b.delay;
+    const status = fin ? '<span class="pill pF">Financed</span>' : inv.grade ? `<span class="pill p${inv.grade === 'A' ? 'A' : 'C'}">Eligible · grade ${inv.grade}</span>` : `<span class="pill pX">Not eligible</span><div class="why">${esc(inv.why)}</div>`;
+    return `<tr><td><input type="checkbox" id="c-${inv.id}" data-id="${inv.id}" ${ok ? '' : 'disabled'} ${S.sel[inv.id] && ok ? 'checked' : ''} aria-label="Select ${inv.id}"></td>
+      <td class="who"><b>${esc(inv.id)}</b><small>${esc(b.name)}${inv.note ? ' · ' + esc(inv.note) : ''}</small></td>
+      <td class="hide-s" style="white-space:nowrap">${inv.overdue ? '<span class="why">Overdue</span>' : dShort(idx(inv.due))}</td>
+      <td class="hide-s note">${inv.overdue ? 'Not yet paid' : 'Around ' + dShort(exp)}</td>
+      <td class="r">${egp(inv.amt)}</td><td class="st">${status}</td></tr>`;
+  }).join('');
+  document.querySelectorAll('#invRows input').forEach(c => c.onchange = () => { S.sel[c.dataset.id] = c.checked; save(); selNote(); });
+  selNote();
+}
+function selNote() {
+  const sel = INV.filter(i => S.sel[i.id] && i.grade && !S.financed[i.id]);
+  $('getOffer').disabled = !sel.length;
+  $('selNote').textContent = sel.length ? `${sel.length} selected · you would receive about ${egp(sel.reduce((a, i) => a + price(i).payout, 0))}` : 'Select invoices to see an offer.';
+}
+
+function offer() {
+  const sel = INV.filter(i => S.sel[i.id] && i.grade && !S.financed[i.id]); if (!sel.length) return;
+  const tot = sel.reduce((a, i) => { const p = price(i); a.adv += p.adv; a.disc += p.disc; a.fee += p.fee; a.pay += p.payout; return a; }, { adv: 0, disc: 0, fee: 0, pay: 0 });
+  openD(`<h2 id="dTitle">Your offer</h2>
+    <p class="note" style="margin:0">Valid for 48 hours. Priced from your buyers' payment history, iScore and your ETA record.</p>
+    ${sel.map(i => { const p = price(i); return `<div class="card" style="padding:14px"><div class="row" style="justify-content:space-between"><b>${esc(i.id)} · ${esc(BUYERS[i.b].name)}</b><span class="pill p${i.grade === 'A' ? 'A' : 'C'}">Grade ${i.grade}</span></div>
+      <div class="line"><span>Invoice value</span><b>${egp(i.amt)}</b></div>
+      <div class="line"><span>Advance (${Math.round(ADV[i.grade] * 100)}%)</span><b>${egp(p.adv)}</b></div>
+      <div class="line"><span>Discount · ${(p.rate * 100).toFixed(0)}% a year for ${p.days} days</span><b>− ${egp2(p.disc)}</b></div>
+      <div class="line"><span>Processing fee</span><b>− ${egp(p.fee)}</b></div>
+      <div class="line" style="border:0"><span>Paid back to you when the buyer pays</span><b>${egp(p.reserve)}</b></div></div>`; }).join('')}
+    <div><span class="note">You receive now</span><div class="big">${egp2(tot.pay)}</div><span class="note">Total cost ${egp2(tot.disc + tot.fee)}. Your buyers pay Tadfuq on the due date as usual.</span></div>
+    <div class="row"><button class="btn" id="accept" type="button">Accept and sign</button><button class="btn ghost" type="button" data-close>Not now</button></div>`);
+  $('accept').onclick = () => run(sel, tot);
+}
+
+function run(sel, tot) {
+  const steps = ['Identity confirmed with your digital signature', 'Invoices checked and frozen on the FRA factoring registry', 'Contract booked', `Payout sent to your bank account (${egp2(tot.pay)})`];
+  openD(`<h2 id="dTitle">Processing</h2><ul class="steps">${steps.map((s, i) => `<li id="st${i}"><span class="s"></span>${s}</li>`).join('')}</ul><p class="note" id="stNote" style="margin:0">In production the payout reaches your account within 48 hours.</p>`);
+  let i = 0;
+  const tick = () => {
+    if (i > 0) { const p = $('st' + (i - 1)); p.className = 'done'; p.querySelector('.s').textContent = '✓'; }
+    if (i < steps.length) { $('st' + i).className = 'run'; i++; setTimeout(tick, 700); return; }
+    sel.forEach(inv => { S.financed[inv.id] = true; delete S.sel[inv.id]; const p = price(inv); S.deals.push({ ref: 'TFQ-' + (1040 + S.deals.length), what: `${inv.id} · ${BUYERS[inv.b].name}`, type: 'Factoring', got: p.payout, cost: p.disc + p.fee, settles: inv.due, status: 'Paid out' }); });
+    save();
+    $('dialog').insertAdjacentHTML('beforeend', `<div class="row"><a class="btn" href="#dashboard" data-close style="text-decoration:none;display:inline-flex;align-items:center">See updated forecast</a></div>`);
+    render(); toast(`${egp2(tot.pay)} is on its way to your account`);
+  };
+  tick();
+}
+
+function payments() {
+  $('payRows').innerHTML = BILLS.map(b => {
+    const st = S.bills[b.id], p = priceBill(b);
+    let act;
+    if (!st) act = `<div class="row"><button class="btn" type="button" data-pay="${b.id}">Pay now</button><button class="btn ghost" type="button" data-fin="${b.id}">Pay later · ${dShort(idx(b.repay))}</button></div><div class="note">Pay later costs ${egp2(p.disc + p.fee)}</div>`;
+    else if (st.status === 'pending') {
+      const need = ['Mohamed (Finance)', 'Owner'].filter(n => !st.approvals.includes(n));
+      act = `<div class="note" style="margin-bottom:6px">${st.mode === 'finance' ? 'Tadfuq pays now, you repay ' + egp2(p.repay) + ' on ' + dShort(idx(b.repay)) : 'From your own account'} · ${st.approvals.length} of 2 approvals</div><div class="row">${need.map(n => `<button class="btn ghost" type="button" data-ap="${b.id}" data-who="${n}">Approve as ${n}</button>`).join('')}</div>`;
+    } else act = `<span class="pill ${st.status === 'Paid' ? 'pA' : 'pF'}">${st.status}</span> <span class="note">${st.mode === 'finance' ? 'Financed by Tadfuq' : 'Own funds'}</span>`;
+    return `<tr><td class="who"><b>${esc(b.id)}</b><small>${esc(b.sup)} · bank account verified</small></td><td class="hide-s" style="white-space:nowrap">${dShort(idx(b.due))}</td><td class="r">${egp(b.amt)}</td><td>${act}</td></tr>`;
+  }).join('');
+  document.querySelectorAll('[data-pay]').forEach(x => x.onclick = () => { S.bills[x.dataset.pay] = { mode: 'own', status: 'pending', approvals: [] }; save(); render(); });
+  document.querySelectorAll('[data-fin]').forEach(x => x.onclick = () => { S.bills[x.dataset.fin] = { mode: 'finance', status: 'pending', approvals: [] }; save(); render(); });
+  document.querySelectorAll('[data-ap]').forEach(x => x.onclick = () => {
+    const id = x.dataset.ap, st = S.bills[id], b = BILLS.find(q => q.id === id);
+    st.approvals.push(x.dataset.who);
+    if (st.approvals.length >= 2) {
+      st.status = 'Sent to bank';
+      if (st.mode === 'finance') { const p = priceBill(b); S.deals.push({ ref: 'TFQ-' + (1040 + S.deals.length), what: `${b.id} · ${b.sup}`, type: 'Supplier finance', got: b.amt, cost: p.disc + p.fee, settles: b.repay, status: 'Supplier paid' }); }
+      toast(st.mode === 'finance' ? `Tadfuq is paying ${b.sup} ${egp(b.amt)}` : `Payment of ${egp(b.amt)} sent to your bank`);
+      setTimeout(() => { st.status = 'Paid'; save(); render(); }, 1600);
+    }
+    save(); render();
+  });
+}
+
+function financing() {
+  $('noDeals').style.display = S.deals.length ? 'none' : 'block';
+  $('dealRows').innerHTML = S.deals.map(d => `<tr><td class="who"><b>${esc(d.ref)}</b><small>${esc(d.what)}</small></td><td class="hide-s">${d.type}</td><td class="r">${egp2(d.got)}</td><td class="r">${egp2(d.cost)}</td><td class="hide-s" style="white-space:nowrap">${dShort(idx(d.settles))}</td><td><span class="pill pF">${d.status}</span></td></tr>`).join('');
+}
+
+function openD(html) { $('dialog').innerHTML = html; $('sheet').classList.add('open'); const f = $('dialog').querySelector('button,a'); if (f) f.focus(); }
+function closeD() { $('sheet').classList.remove('open'); }
+let tt; function toast(m) { const t = $('toast'); t.textContent = m; t.style.display = 'block'; clearTimeout(tt); tt = setTimeout(() => (t.style.display = 'none'), 3200); }
+
+function render() {
+  dashboard(); invoices(); payments(); financing();
+  $('nInv').textContent = INV.filter(i => i.grade && !S.financed[i.id]).length || '';
+  $('nPay').textContent = BILLS.filter(b => !S.bills[b.id] || S.bills[b.id].status === 'pending').length || '';
+}
+function route() {
+  const v = (location.hash || '#dashboard').slice(1), name = ['dashboard', 'invoices', 'payments', 'financing'].includes(v) ? v : 'dashboard';
+  document.querySelectorAll('.view').forEach(s => s.classList.toggle('on', s.id === 'v-' + name));
+  document.querySelectorAll('.nav a').forEach(a => { if (a.dataset.v === name) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+  if (name === 'dashboard') draw();
+}
+$('getOffer').onclick = offer;
+$('reset').onclick = () => { S = fresh(); save(); closeD(); render(); toast('Demo reset'); };
+$('sheet').addEventListener('click', e => { if (e.target.id === 'sheet' || e.target.closest('[data-close]')) closeD(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeD(); });
+window.addEventListener('hashchange', route);
+const ro = new ResizeObserver(draw); ro.observe($('fig'));
+render(); route();
+}
+</script>
+</body>
+</html>

@@ -56,7 +56,7 @@ function DemoPanel({ actions, show, setShow }: { actions: DemoAction[]; show: bo
 
   const run = async (a: DemoAction) => {
     setBusy(a.label);
-    try { await a.run(); toast(`${t('done')}: ${a.label}`); } catch (e) { toast(errText(e)); } finally { setBusy(undefined); }
+    try { await a.run(); window.dispatchEvent(new Event('tadfuq:refresh')); toast(`${t('done')}: ${a.label}`); } catch (e) { toast(errText(e)); } finally { setBusy(undefined); }
   };
   const signInAs = async (p: Persona) => {
     setBusy(p.key);

@@ -18,27 +18,29 @@ export function AdvanceStatus({ a }: { a: Pick<Advance, 'status' | 'inDefault'> 
 
 export function Home() {
   const { t, money, date, num } = useI18n();
-  const s = useSession();
   const nav = useNavigate();
   const errText = useErrorText();
   const h = useLoad(() => api.home(), []);
+  const adv = useLoad(() => api.advances(), []);
 
   useDemoActions(h.data ? [
-    ...h.data.cashOnTheWay.map((c) => ({ label: `${t('demoPayout')} · ${c.ref}`, run: async () => { await api.demo.payout(c.id); await h.reload(); } })),
-    ...(h.data.nextRepayment ? [{ label: `${t('demoRepay')} · ${h.data.nextRepayment.ref}`, run: async () => { await api.demo.repay(h.data!.nextRepayment!.id); await h.reload(); } }] : []),
+    ...h.data.cashOnTheWay.map((c) => ({ label: `${t('demoPayout')} · ${c.ref}`, run: async () => { await api.demo.payout(c.id); await h.reload(); await adv.reload(); } })),
+    ...(h.data.nextRepayment ? [{ label: `${t('demoRepay')} · ${h.data.nextRepayment.ref}`, run: async () => { await api.demo.repay(h.data!.nextRepayment!.id); await h.reload(); await adv.reload(); } }] : []),
   ] : [], [h.data]);
 
   if (h.loading && !h.data) return <Loading />;
   if (!h.data) return <div className="alertbox">{errText(h.error)}</div>;
   const d = h.data;
-  const name = (s.me?.user.fullName || '').split(' ')[0];
-  const usedPct = d.limit ? Math.min(100, Math.round((d.used / d.limit) * 100)) : 0;
   const n = d.nextRepayment;
+  const open = (adv.data ?? d.recent).filter((a) => ['paying_out', 'active', 'overdue'].includes(a.status));
+  const pastDue = open.filter((a) => a.status === 'overdue' || a.inDefault).reduce((sum, a) => sum + a.balances.dueToday, 0);
+  const pending = d.cashOnTheWay.reduce((sum, c) => sum + c.amount, 0);
+  const buyers = (a: Advance) => [...new Set(a.invoices.map((i) => i.counterparty).filter(Boolean))].join(', ') || '–';
 
   return (
     <>
-      <PageTop title={t('hello', { name: name || s.me?.sme?.legalName || '' })}>
-        {d.terms && <span className="pill p-blue">{t(d.terms.model === 'advance' ? 'model_advance' : 'model_factoring')}</span>}
+      <PageTop title={t('ovTitle')} sub={t('asOf', { date: date(todayIso()) })}>
+        <button className="btn" disabled={!!d.paused || d.ready.count === 0} onClick={() => nav('/app/finance')}>{t('financeInvoices')}</button>
       </PageTop>
       {d.paused && (
         <div className="alert stack">
@@ -50,51 +52,46 @@ export function Home() {
       {d.payoutAccount && d.payoutAccount.status === 'sent' && (
         <div className="alertbox warn row between"><span>{t('ttWaitingTitle')}</span><Link className="btn sm" to="/app/account#payout">{t('ttWaitingCta')}</Link></div>
       )}
-      <div className="home-grid">
-        <div className="card stack">
-          <span className="soft">{t('availableToFinance')}</span>
-          <span className="big" style={{ color: 'var(--ink)' }}>{money(d.available)}</span>
-          <div className="limitbar"><i style={{ width: `${usedPct}%` }} /></div>
-          <span className="small soft">{t('ofLimit', { limit: money(d.limit), used: money(d.used) })}</span>
-          <button className="btn lg" disabled={!!d.paused || d.ready.count === 0} onClick={() => nav('/app/finance')}>{t('financeInvoices')}</button>
-          <span className="small soft">{d.ready.count ? t('readyCount', { n: num(d.ready.count), amount: money(d.ready.approxReceive) }) : t('noneReady')}</span>
-        </div>
-        <div className="stack">
-          <div className="card stack">
-            <span className="soft">{t('nextRepayment')}</span>
-            {n ? (
-              <Link to={`/app/advances/${n.id}`} className="plain stack" style={{ gap: 6 }}>
-                {n.dueToday > 0 ? <><span className="big bad">{money(n.dueToday)}</span><span className="small">{t('dueTodayLabel')}{n.lateInterest > 0 ? ` · ${t('inclLate', { amount: money(n.lateInterest) })}` : ''}</span></>
-                  : <><span className="big" style={{ color: 'var(--ink)' }}>{money(n.amount)}</span><span className="small">{date(n.date)} · {t('daysLeft', { n: num(n.daysLeft) })}</span></>}
-                {n.model === 'advance' && n.dueToday === 0 && <span className="small soft">{t('settleTodayLabel')}: {money(n.settleToday)}</span>}
-                <span className="small num">{ltr(n.ref)}</span>
-              </Link>
-            ) : <span className="soft small">{t('noAdvances')}</span>}
-          </div>
-          <div className="card stack">
-            <span className="soft">{t('cashOnWay')}</span>
-            {d.cashOnTheWay.length ? d.cashOnTheWay.map((c) => (
-              <Link key={c.id} to={`/app/advances/${c.id}`} className="line plain"><span className="num">{ltr(c.ref)}</span><b className="good">{money(c.amount)}</b></Link>
-            )) : <span className="small soft">–</span>}
-          </div>
-        </div>
+      <div className="kpis">
+        <Link to="/app/invoices" className="kpi plain"><span>{t('kEligible')}</span><b className="num">{money(d.ready.total)}</b><small>{d.ready.count ? t('eligibleSub', { n: num(d.ready.count), amount: money(d.ready.approxReceive) }) : t('noneReady')}</small></Link>
+        <div className="kpi"><span>{t('kPending')}</span><b className="num">{money(pending)}</b><small>{d.cashOnTheWay.length ? d.cashOnTheWay.map((c) => ltr(c.ref)).join(', ') : t('kNone')}</small></div>
+        {n ? (
+          <Link to={`/app/advances/${n.id}`} className="kpi plain"><span>{t('kNext')}</span><b className={`num ${n.dueToday > 0 ? 'bad' : ''}`}>{money(n.dueToday > 0 ? n.dueToday : n.amount)}</b>
+            <small>{n.dueToday > 0 ? `${t('dueTodayLabel')}${n.lateInterest > 0 ? ` · ${t('inclLate', { amount: money(n.lateInterest) })}` : ''}` : `${date(n.date)} · ${t('daysLeft', { n: num(n.daysLeft) })}`} · {ltr(n.ref)}</small></Link>
+        ) : <div className="kpi"><span>{t('kNext')}</span><b className="num soft">–</b><small>{t('noAdvances')}</small></div>}
+        <div className={`kpi ${pastDue > 0 ? 'kpi-bad' : ''}`}><span>{t('kPastDue')}</span><b className={`num ${pastDue > 0 ? 'bad' : ''}`}>{money(pastDue)}</b><small>{pastDue > 0 ? open.filter((a) => a.status === 'overdue' || a.inDefault).map((a) => ltr(a.ref)).join(', ') : t('kNone')}</small></div>
       </div>
-      <div className="grid2" style={{ gridTemplateColumns: 'minmax(0,1fr) minmax(0,1fr)' }}>
-        <div className="card stack">
-          <div className="row between"><h3>{t('readyToFinance')}</h3><Link to="/app/invoices" className="small">{t('pInvoices')}</Link></div>
-          {d.readyList.length ? d.readyList.map((i) => (
-            <div key={i.id} className="line"><span className="who"><b className="num">{i.internalId}</b><small>{i.counterparty} · {date(i.dueDate)}</small></span><b>{money(i.net)}</b></div>
-          )) : <span className="small soft">{t('noneReady')}</span>}
-        </div>
-        <div className="card stack">
-          <div className="row between"><h3>{t('recentAdvances')}</h3><Link to="/app/advances" className="small">{t('pAdvances')}</Link></div>
-          {d.recent.length ? d.recent.map((a) => (
-            <Link key={a.id} to={`/app/advances/${a.id}`} className="line plain">
-              <span className="who"><b className="num">{ltr(a.ref)}</b><small>{money(a.advance)} · {date(a.repayDate)}</small></span><AdvanceStatus a={a} />
-            </Link>
-          )) : <span className="small soft">{t('noAdvances')}</span>}
-        </div>
-      </div>
+
+      <section className="card flush">
+        <div className="card-h"><h3>{t('openPositions')}</h3><Link to="/app/advances" className="small">{t('viewAll')}</Link></div>
+        {open.length ? (
+          <div className="scroll"><table>
+            <thead><tr><th>{t('colRef')}</th><th>{t('colBuyer')}</th><th className="hide-s">{t('colRepayDate')}</th><th className="r">{t('colFinanced')}</th><th className="r">{t('colOutstanding')}</th><th>{t('colStatus')}</th></tr></thead>
+            <tbody>{open.map((a) => (
+              <tr key={a.id} className="clickable" onClick={() => nav(`/app/advances/${a.id}`)}>
+                <td><Link to={`/app/advances/${a.id}`} className="num ref">{ltr(a.ref)}</Link></td>
+                <td>{buyers(a)}</td>
+                <td className="hide-s">{date(a.repayDate)}</td>
+                <td className="r num">{money(a.advance)}</td>
+                <td className={`r num ${a.balances.dueToday > 0 ? 'bad' : ''}`}>{money(a.balances.dueToday > 0 ? a.balances.dueToday : a.balances.scheduledRepay)}</td>
+                <td><AdvanceStatus a={a} /></td>
+              </tr>
+            ))}</tbody>
+          </table></div>
+        ) : <p className="empty">{t('noAdvances')}</p>}
+      </section>
+
+      <section className="card flush">
+        <div className="card-h"><h3>{t('readyToFinance')}</h3><Link to="/app/invoices" className="small">{t('viewAll')}</Link></div>
+        {d.readyList.length ? (
+          <div className="scroll"><table>
+            <thead><tr><th>{t('colInvoice')}</th><th>{t('colBuyer')}</th><th>{t('colDue')}</th><th className="r">{t('colAmount')}</th></tr></thead>
+            <tbody>{d.readyList.map((i) => (
+              <tr key={i.id}><td className="num">{i.internalId}</td><td>{i.counterparty}</td><td>{date(i.dueDate)}</td><td className="r num">{money(i.net)}</td></tr>
+            ))}</tbody>
+          </table></div>
+        ) : <p className="empty">{t('noneReady')}</p>}
+      </section>
     </>
   );
 }

@@ -7,7 +7,7 @@ export function Logo({ light, to = '/' }: { light?: boolean; to?: string }) {
   const { t } = useI18n();
   return (
     <Link to={to} className="brand" style={light ? { color: '#fff' } : undefined}>
-      <svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><rect width="30" height="30" rx="8" fill="#1F5FA8" /><path d="M5 19c4-8 8-8 10-3s6 5 10-3" fill="none" stroke="#fff" strokeWidth="3" strokeLinecap="round" /></svg>
+      <svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><rect width="30" height="30" rx="6" fill="#1D4F91" /><path d="M5 19c4-8 8-8 10-3s6 5 10-3" fill="none" stroke="#fff" strokeWidth="3" strokeLinecap="round" /></svg>
       {t('brand')}
     </Link>
   );

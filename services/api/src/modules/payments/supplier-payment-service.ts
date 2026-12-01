@@ -77,6 +77,7 @@ export class SupplierPaymentService {
     const payment: SupplierPayment = {
       id: this.store.newId(), smeId: sme.id, supplierId: supplier.id, mode: input.mode,
       amountPiastres: input.amountPiastres, scheduledFor: input.scheduledFor, etaInvoiceUuid: input.etaInvoiceUuid,
+      repaymentDate: input.mode === 'supplier_finance' ? input.repaymentDate : undefined,
       status: 'pending_approval',
       approvalsRequired: input.amountPiastres >= this.paymentPolicy.dualApprovalThresholdPiastres ? 2 : 1,
       approvals: [], financingRequestId: financing?.id, createdAt: new Date().toISOString(),
@@ -86,7 +87,19 @@ export class SupplierPaymentService {
     return { payment, financing };
   }
 
-  private async financeSupplierPayment(sme: Sme, input: CreatePaymentInput, supplier: SmeSupplier, today: string, actor: string) {
+  /** Prices supplier finance for a bill without committing to anything (no booking, no freeze). */
+  async quoteSupplierFinance(sme: Sme, input: Omit<CreatePaymentInput, 'mode' | 'scheduledFor'>, today: string) {
+    const supplier = this.store.suppliers.get(input.supplierId);
+    if (!supplier || supplier.smeId !== sme.id) throw notFound('Supplier');
+    const r = await this.assessFinance(sme, input, supplier, today);
+    return {
+      eligible: r.eligible, reasons: r.reasons, grade: r.grade, annualRateBps: r.annualRateBps, tenorDays: r.tenorDays,
+      amountPiastres: input.amountPiastres, discountPiastres: r.discountPiastres, feePiastres: r.feePiastres,
+      repaymentPiastres: input.amountPiastres + r.discountPiastres + r.feePiastres, repaymentDate: input.repaymentDate,
+    };
+  }
+
+  private async assessFinance(sme: Sme, input: Pick<CreatePaymentInput, 'etaInvoiceUuid' | 'repaymentDate' | 'amountPiastres'>, supplier: SmeSupplier, today: string) {
     if (!input.etaInvoiceUuid) throw unprocessable('Supplier finance needs the supplier’s ETA invoice');
     if (!input.repaymentDate) throw unprocessable('Supplier finance needs a repayment date');
     const payable = this.store.invoices.byEtaUuid(input.etaInvoiceUuid);
@@ -105,6 +118,12 @@ export class SupplierPaymentService {
       alreadyFinanced: (await this.registry.check(payable.etaUuid)).alreadyFinanced,
       today, policy: this.creditPolicy,
     });
+    return { ...r, payable };
+  }
+
+  private async financeSupplierPayment(sme: Sme, input: CreatePaymentInput, supplier: SmeSupplier, today: string, actor: string) {
+    const r = await this.assessFinance(sme, input, supplier, today);
+    const payable = r.payable;
     if (!r.eligible) throw unprocessable(`Supplier finance declined: ${r.reasons.join('; ')}`);
 
     const req: FactoringRequest = {
@@ -114,12 +133,12 @@ export class SupplierPaymentService {
       offerExpiresAt: new Date(Date.now() + this.creditPolicy.offerValidityHours * 3_600_000).toISOString(),
       registryFreezeRefs: [], createdAt: new Date().toISOString(),
     };
-    const { freezeRef } = await this.registry.freeze(payable.etaUuid, req.id, input.repaymentDate);
+    const { freezeRef } = await this.registry.freeze(payable.etaUuid, req.id, input.repaymentDate!);
     req.registryFreezeRefs.push(freezeRef);
     const { contractId } = await this.loanCore.book({
       externalRef: req.id, smeId: sme.id, product: 'supplier_finance',
       principalPiastres: input.amountPiastres, discountPiastres: r.discountPiastres, feePiastres: r.feePiastres,
-      disbursementDate: input.scheduledFor, maturityDate: input.repaymentDate,
+      disbursementDate: input.scheduledFor, maturityDate: input.repaymentDate!,
       collateral: [{ etaInvoiceUuid: payable.etaUuid, amountPiastres: payable.totalPiastres }],
     });
     req.loanCoreRef = contractId;

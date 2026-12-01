@@ -14,6 +14,8 @@ The licensed parts (loan-management core, eKYC, iScore, banks and payment provid
 services/
   api/        TypeScript (Node 22, Fastify): SMEs, invoices, credit, factoring, supplier payments, cash-flow
   forecast/   Python (FastAPI, NumPy): cash-flow forecasting model
+web/          React (Vite): SME Portal and Ops Console, Arabic (right-to-left) and English
+deploy/       Investor demo on one VPS: Docker Compose + Caddy (HTTPS, optional password)
 db/
   migrations/ PostgreSQL schema
 ```
@@ -34,6 +36,14 @@ npm install
 npm run dev           # loads a fictional demo SME, "Nile Snacks Co.", with a year of ETA invoices
 ```
 
+Then the web app, in a third terminal:
+
+```bash
+cd web
+npm install
+npm run dev           # http://localhost:5173 (SME Portal; the Ops Console is at #/ops)
+```
+
 **Option 2: Docker.**
 
 ```bash
@@ -43,9 +53,11 @@ docker compose up --build    # API on :3000, forecast on :8000, PostgreSQL on :5
 **Running the tests.**
 
 ```bash
-cd services/api && npm test          # 18 tests: helpers, credit engine, full API flows
-cd services/forecast && pytest       # 5 tests: delay learning, gap detection, API
+cd services/api && npm test          # 25 tests: helpers, credit engine, full API flows
+cd services/forecast && pytest       # 7 tests: delay learning, overdue handling, gap detection, API
 ```
+
+**Investor demo on a server.** See [deploy/README.md](deploy/README.md): one small VPS, `docker compose up -d --build`, HTTPS and an optional password. It includes a five-minute demo script.
 
 ## Demo walkthrough
 
@@ -57,12 +69,14 @@ On startup the API logs the demo SME's id. Then:
    - the cash gaps it finds
    - which invoices to factor to cover each gap
 3. `POST /smes/{smeId}/factoring/offers` with `{"invoiceIds":[...]}` returns an offer per eligible invoice, and plain-language reasons for any invoice it declines.
-4. `POST /factoring/{requestId}/accept` then runs four steps:
-   - freezes the invoices on the FRA registry
+4. `POST /factoring/{requestId}/accept` (the SME, as maker) checks and freezes the invoices on the FRA registry. The request then waits for an analyst.
+5. `POST /factoring/{requestId}/approve` (a Tadfuq analyst, as checker, never the person who accepted):
    - books the deal in the loan core
    - pays the SME from the bank line
    - records everything in the audit log
-5. Supplier payments:
+
+   `POST /factoring/{requestId}/reject` with a `note` declines it and releases the registry freezes.
+6. Supplier payments:
    - `POST /smes/{smeId}/suppliers` verifies the supplier's bank account and screens the supplier.
    - `POST /smes/{smeId}/supplier-payments` sets up the payment, either from the SME's own funds or financed by Tadfuq (`supplier_finance`).
    - `POST /supplier-payments/{id}/approve` approves it. Payments of EGP 100k or more need two different approvers.
@@ -80,13 +94,24 @@ Send an `x-actor` header on every call; it becomes the actor in the audit log, w
 | POST | `/invoices/:id/paid` | Record a payment; settles any factoring deal on that invoice |
 | POST | `/smes/:id/factoring/quote` | Assess invoices without making an offer |
 | POST | `/smes/:id/factoring/offers` | Make a factoring offer |
-| POST | `/factoring/:id/accept` | Accept: registry freeze → loan core → payout |
+| POST | `/factoring/:id/accept` | SME accepts: FRA registry check and freeze; waits for approval |
+| POST | `/factoring/:id/approve` | Analyst approves (maker-checker): loan core → payout |
+| POST | `/factoring/:id/reject` | Analyst declines with a `note`: registry freezes released |
 | GET | `/factoring/:id` | Factoring request status |
+| GET | `/smes/:id/factoring` | The SME's financing requests, with invoices and assessments |
+| GET | `/ops/factoring` | Ops queue (`?status=accepted` for requests awaiting approval) |
+| GET | `/ops/factoring/:id` | One request with SME, invoices, score breakdown and audit trail |
 | POST | `/smes/:id/suppliers` | Add a supplier (IBAN check plus sanctions screening) |
+| GET | `/smes/:id/suppliers` | The SME's suppliers |
+| POST | `/smes/:id/supplier-payments/quote` | Price supplier finance for a bill, without committing |
+| GET | `/smes/:id/supplier-payments` | The SME's supplier payments |
 | POST | `/smes/:id/supplier-payments` | Create a supplier payment (`own_funds` or `supplier_finance`) |
 | POST | `/supplier-payments/:id/approve` | Approve; submits to the bank or PSP once enough approvals are in |
 | POST | `/smes/:id/cashflow/forecast` | Cash-flow forecast, gaps and financing candidates |
 | GET | `/audit` | Audit log |
+| GET | `/smes` | List SMEs |
+| GET | `/meta` | Policy version, today's date, demo mode |
+| POST | `/demo/reset` | Demo mode only (`DEMO_MODE=true` or development): reload the fictional SME |
 
 ## Design decisions
 
@@ -124,7 +149,7 @@ Send an `x-actor` header on every call; it becomes the actor in the audit log, w
 2. Keycloak login and role-based access, and encryption of stored ETA credentials (KMS or Vault, hosted in Egypt).
 3. ETA pre-production testing with a real SME's credentials. Pull payment terms from the raw document where present.
 4. Bank reconciliation: match incoming buyer payments to invoices and settle factoring deals automatically.
-5. The SME portal (web, Arabic and English), using this API.
+5. The SME portal: the investor-demo version is in `web/`; next it needs real sign-in, onboarding and e-KYC.
 6. Observability, rate limiting and security hardening ahead of the FRA technology review and penetration test.
 
 ## Open questions

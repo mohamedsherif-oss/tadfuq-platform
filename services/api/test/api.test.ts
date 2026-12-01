@@ -31,7 +31,7 @@ describe('invoice & data hub', () => {
 });
 
 describe('factoring flow', () => {
-  it('offers, accepts, freezes on the FRA registry, books and pays out', async () => {
+  it('offers, SME accepts and freezes on the FRA registry, analyst approves, books and pays out', async () => {
     const { app, deps, smeId } = await setup();
     const ids = ['INV-2026-101', 'INV-2026-102', 'INV-2026-103'].map((n) => byInternalId(deps, smeId, n).id);
 
@@ -48,11 +48,25 @@ describe('factoring flow', () => {
     expect(hyper.advance).toBe(387_000);                       // 90% advance
     expect(offer.invoiceIds).toHaveLength(2);
 
-    const acceptRes = await app.inject({ method: 'POST', url: `/factoring/${offer.id}/accept`, headers: actor() });
+    const acceptRes = await app.inject({ method: 'POST', url: `/factoring/${offer.id}/accept`, headers: actor('owner@sme') });
     expect(acceptRes.statusCode).toBe(200);
-    const done = acceptRes.json();
+    const accepted = acceptRes.json();
+    expect(accepted.status).toBe('accepted');
+    expect(accepted.registryFreezeRefs).toHaveLength(2);
+    // Nothing is booked or paid until an analyst approves (maker-checker on payouts).
+    expect((deps.loanCore as MockLoanCore).booked).toHaveLength(0);
+    expect((deps.payments as MockPaymentProvider).submitted).toHaveLength(0);
+
+    const queue = (await app.inject({ method: 'GET', url: '/ops/factoring?status=accepted' })).json();
+    expect(queue.map((r: { id: string }) => r.id)).toEqual([offer.id]);
+    expect(queue[0].items[0].assessment.grade).toBe('A');
+    expect(queue[0].sme.legalName).toMatch(/Nile Snacks/);
+
+    const approveRes = await app.inject({ method: 'POST', url: `/factoring/${offer.id}/approve`, headers: json, payload: { note: 'Buyer history clean' } });
+    expect(approveRes.statusCode).toBe(200);
+    const done = approveRes.json();
     expect(done.status).toBe('disbursed');
-    expect(done.registryFreezeRefs).toHaveLength(2);
+    expect(done.decidedBy).toBe('officer@tadfuq.test');
     expect((deps.loanCore as MockLoanCore).booked[0].principalPiastres).toBe(offer.advancePiastres);
     const transfer = (deps.payments as MockPaymentProvider).submitted[0];
     expect(transfer.debit).toEqual({ kind: 'tadfuq_credit_line', lineId: 'BANK-LINE-1' });
@@ -62,6 +76,30 @@ describe('factoring flow', () => {
     const again = await app.inject({ method: 'POST', url: `/smes/${smeId}/factoring/offers`, headers: json, payload: { invoiceIds: [ids[0]] } });
     expect(again.statusCode).toBe(422);
     expect(again.json().declined[0].reasons.join(' ')).toMatch(/already financed/);
+  });
+
+  it('does not let the person who accepted the offer approve it', async () => {
+    const { app, deps, smeId } = await setup();
+    const inv = byInternalId(deps, smeId, 'INV-2026-101');
+    const { offer } = (await app.inject({ method: 'POST', url: `/smes/${smeId}/factoring/offers`, headers: json, payload: { invoiceIds: [inv.id] } })).json();
+    await app.inject({ method: 'POST', url: `/factoring/${offer.id}/accept`, headers: actor('owner@sme') });
+    const res = await app.inject({ method: 'POST', url: `/factoring/${offer.id}/approve`, headers: actor('owner@sme') });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().message).toMatch(/Maker-checker/);
+    expect((deps.payments as MockPaymentProvider).submitted).toHaveLength(0);
+  });
+
+  it('releases the registry freeze when an analyst declines', async () => {
+    const { app, deps, smeId } = await setup();
+    const inv = byInternalId(deps, smeId, 'INV-2026-101');
+    const { offer } = (await app.inject({ method: 'POST', url: `/smes/${smeId}/factoring/offers`, headers: json, payload: { invoiceIds: [inv.id] } })).json();
+    await app.inject({ method: 'POST', url: `/factoring/${offer.id}/accept`, headers: actor('owner@sme') });
+    expect((await deps.registry.check(inv.etaUuid)).alreadyFinanced).toBe(true);
+    const res = await app.inject({ method: 'POST', url: `/factoring/${offer.id}/reject`, headers: json, payload: { note: 'Buyer dispute reported' } });
+    expect(res.json().status).toBe('declined');
+    expect((await deps.registry.check(inv.etaUuid)).alreadyFinanced).toBe(false);
+    const audit = (await app.inject({ method: 'GET', url: `/ops/factoring/${offer.id}` })).json().audit;
+    expect(audit.map((e: { action: string }) => e.action)).toEqual(expect.arrayContaining(['factoring.accepted', 'factoring.declined']));
   });
 
   it('cancels an accepted offer if another factor financed the invoice meanwhile', async () => {
@@ -78,7 +116,8 @@ describe('factoring flow', () => {
     const { app, deps, smeId } = await setup();
     const inv = byInternalId(deps, smeId, 'INV-2026-101');
     const { offer } = (await app.inject({ method: 'POST', url: `/smes/${smeId}/factoring/offers`, headers: json, payload: { invoiceIds: [inv.id] } })).json();
-    await app.inject({ method: 'POST', url: `/factoring/${offer.id}/accept`, headers: actor() });
+    await app.inject({ method: 'POST', url: `/factoring/${offer.id}/accept`, headers: actor('owner@sme') });
+    await app.inject({ method: 'POST', url: `/factoring/${offer.id}/approve`, headers: actor() });
     await app.inject({ method: 'POST', url: `/invoices/${inv.id}/paid`, headers: json, payload: { paidAt: '2027-01-07' } });
     expect((await app.inject({ method: 'GET', url: `/factoring/${offer.id}` })).json().status).toBe('settled');
     expect((await deps.registry.check(inv.etaUuid)).alreadyFinanced).toBe(false);
@@ -134,6 +173,20 @@ describe('supplier payments', () => {
     expect((deps.payments as MockPaymentProvider).submitted[0].debit).toEqual({ kind: 'tadfuq_credit_line', lineId: 'BANK-LINE-1' });
     expect(deps.store.factoring.get(financing.id)!.status).toBe('disbursed');
   });
+
+  it('quotes supplier finance without booking or freezing anything', async () => {
+    const { app, deps, smeId } = await setup({ demo: true });
+    const [s] = (await app.inject({ method: 'GET', url: `/smes/${smeId}/suppliers` })).json();
+    expect(s.legalName).toMatch(/Packaging/);
+    const res = await app.inject({ method: 'POST', url: `/smes/${smeId}/supplier-payments/quote`, headers: json,
+      payload: { supplierId: s.id, amount: 250_000, etaInvoiceUuid: 'demo-SUP-2026-501', repaymentDate: '2027-01-25' } });
+    expect(res.statusCode).toBe(200);
+    const q = res.json();
+    expect(q.eligible).toBe(true);
+    expect(q.repayment).toBe(250_000 + q.discount + q.fee);
+    expect((deps.loanCore as MockLoanCore).booked).toHaveLength(0);
+    expect((await deps.registry.check('demo-SUP-2026-501')).alreadyFinanced).toBe(false);
+  });
 });
 
 describe('cash-flow manager', () => {
@@ -147,6 +200,55 @@ describe('cash-flow manager', () => {
     expect(sent.payables).toHaveLength(2);
     expect(sent.history.some((h) => h.paid_date)).toBe(true);
     expect(res.json().financing_candidates[0].internalId).toBeDefined();
+  });
+});
+
+describe('cash-flow after financing', () => {
+  it('counts the payout today and only the reserve when the buyer pays', async () => {
+    const { app, deps, smeId } = await setup();
+    const inv = byInternalId(deps, smeId, 'INV-2026-101');
+    const { offer } = (await app.inject({ method: 'POST', url: `/smes/${smeId}/factoring/offers`, headers: json, payload: { invoiceIds: [inv.id] } })).json();
+    await app.inject({ method: 'POST', url: `/factoring/${offer.id}/accept`, headers: actor('owner@sme') });
+    await app.inject({ method: 'POST', url: `/factoring/${offer.id}/approve`, headers: actor() });
+    await app.inject({ method: 'POST', url: `/smes/${smeId}/cashflow/forecast`, headers: json, payload: { openingBalance: 150_000, minBuffer: 50_000 } });
+    const sent = (deps.forecast as StubForecast).last!;
+    expect(sent.scheduled_inflows).toEqual([expect.objectContaining({ amount: offer.payout, due_date: '2026-11-26' })]);
+    expect(sent.receivables.find((r) => r.id === `reserve:${inv.id}`)!.amount).toBe(430_000 - 387_000);
+    expect(sent.receivables.some((r) => r.id === inv.id)).toBe(false);
+
+    const listed = (await app.inject({ method: 'GET', url: `/smes/${smeId}/invoices?direction=receivable` })).json();
+    const row = listed.find((i: { id: string }) => i.id === inv.id);
+    expect(row.netAmount).toBe(430_000);
+    expect(row.financing.status).toBe('disbursed');
+  });
+
+  it('moves a financed supplier bill to its repayment date, with the cost added', async () => {
+    const { app, deps, smeId } = await setup({ demo: true });
+    const [s] = (await app.inject({ method: 'GET', url: `/smes/${smeId}/suppliers` })).json();
+    const { financing } = (await app.inject({ method: 'POST', url: `/smes/${smeId}/supplier-payments`, headers: json,
+      payload: { supplierId: s.id, amount: 250_000, scheduledFor: '2026-11-28', mode: 'supplier_finance', etaInvoiceUuid: 'demo-SUP-2026-501', repaymentDate: '2027-01-25' } })).json();
+    await app.inject({ method: 'POST', url: `/smes/${smeId}/cashflow/forecast`, headers: json, payload: { openingBalance: 150_000, minBuffer: 50_000 } });
+    const bill = (deps.forecast as StubForecast).last!.payables.filter((p) => p.amount > 200_000);
+    expect(bill).toHaveLength(1);
+    expect(bill[0]).toMatchObject({ due_date: '2027-01-25', amount: 250_000 + financing.discount + financing.fee });
+  });
+});
+
+describe('demo deployment', () => {
+  it('resets to the seeded demo on request', async () => {
+    const { app, deps, smeId } = await setup({ demo: true });
+    const inv = byInternalId(deps, smeId, 'INV-2026-101');
+    await app.inject({ method: 'POST', url: `/smes/${smeId}/factoring/offers`, headers: json, payload: { invoiceIds: [inv.id] } });
+    expect((await app.inject({ method: 'POST', url: '/demo/reset', headers: actor() })).statusCode).toBe(200);
+    const [sme] = (await app.inject({ method: 'GET', url: '/smes' })).json();
+    expect(sme.legalName).toMatch(/Nile Snacks/);
+    expect(deps.store.factoring.all()).toHaveLength(0);
+    expect(deps.store.suppliers.all()).toHaveLength(1);
+  });
+
+  it('has no reset endpoint outside demo mode', async () => {
+    const { app } = await setup();
+    expect((await app.inject({ method: 'POST', url: '/demo/reset' })).statusCode).toBe(404);
   });
 });
 

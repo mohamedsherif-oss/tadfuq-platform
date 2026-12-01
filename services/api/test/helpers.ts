@@ -6,7 +6,7 @@ import { MockPaymentProvider, MockScreeningProvider } from '../src/adapters/paym
 import { buildApp, type Deps } from '../src/app.js';
 import { loadConfig } from '../src/config/index.js';
 import { createInMemoryStore } from '../src/repositories/store.js';
-import { seedDemo } from '../src/seed.js';
+import { resetDemo, seedDemo } from '../src/seed.js';
 
 export const TODAY = '2026-11-26';
 
@@ -22,7 +22,7 @@ export class StubForecast implements ForecastClient {
   }
 }
 
-export async function setup(opts: { seed?: boolean } = {}) {
+export async function setup(opts: { seed?: boolean; demo?: boolean } = {}) {
   const deps: Deps = {
     config: { ...loadConfig({ NODE_ENV: 'test' }), env: 'test' },
     store: createInMemoryStore(),
@@ -34,7 +34,8 @@ export async function setup(opts: { seed?: boolean } = {}) {
     forecast: new StubForecast(),
     today: () => TODAY,
   };
-  const smeId = opts.seed === false ? undefined : (await seedDemo(deps)).smeId;
+  if (opts.demo) deps.resetDemo = () => resetDemo(deps);
+  const smeId = opts.seed === false ? undefined : (await seedDemo(deps, { withSupplier: opts.demo })).smeId;
   const app = buildApp(deps);
   await app.ready();
   return { app, deps, smeId: smeId! };

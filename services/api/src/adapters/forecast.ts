@@ -11,6 +11,8 @@ export interface ForecastRequest {
   min_buffer: number;
   receivables: ForecastItem[];
   payables: ForecastItem[];
+  /** Known inflows that land on their date, with no buyer delay (e.g. a factoring payout). */
+  scheduled_inflows?: ForecastItem[];
   history: PaymentHistoryItem[];
   recurring_outflows: RecurringOutflow[];
 }

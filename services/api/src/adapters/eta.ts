@@ -92,6 +92,10 @@ export class HttpEtaClient implements EtaClient {
 export class MockEtaClient implements EtaClient {
   constructor(private readonly docs: EtaDocumentSummary[] = []) {}
   setDocuments(docs: EtaDocumentSummary[]) { this.docs.splice(0, this.docs.length, ...docs); }
+  addDocuments(docs: EtaDocumentSummary[]) {
+    const known = new Set(this.docs.map((d) => d.uuid));
+    this.docs.push(...docs.filter((d) => !known.has(d.uuid)));
+  }
   async listDocuments(_creds: EtaCredentials, opts: { from: string; to: string }) {
     return this.docs.filter((d) => d.dateTimeIssued.slice(0, 10) >= opts.from && d.dateTimeIssued.slice(0, 10) <= opts.to);
   }

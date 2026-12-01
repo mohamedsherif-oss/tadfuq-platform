@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type {
-  AuditEntry, Counterparty, CreditAssessment, FactoringRequest, Id, Invoice, Sme,
-  SmeSupplier, SupplierPayment,
+  AuditEntry, Counterparty, CreditAssessment, FactoringRequest, Id, Invoice, KycSession, Sme,
+  SmeSupplier, SupplierPayment, User,
 } from '../domain/types.js';
 
 /**
@@ -21,6 +21,8 @@ export interface Store {
   factoring: Table<FactoringRequest> & { bySme(smeId: Id): FactoringRequest[] };
   suppliers: Table<SmeSupplier> & { bySme(smeId: Id): SmeSupplier[] };
   supplierPayments: Table<SupplierPayment> & { bySme(smeId: Id): SupplierPayment[] };
+  users: Table<User> & { byMobile(mobile: string): User | undefined; byEmail(email: string): User | undefined };
+  kycSessions: Table<KycSession> & { bySme(smeId: Id): KycSession[] };
   audit: { append(entry: Omit<AuditEntry, 'at'>): void; all(): AuditEntry[] };
 }
 
@@ -55,6 +57,10 @@ export function createInMemoryStore(): Store {
     Object.assign(new MemTable<T>(), {
       bySme(this: MemTable<T>, smeId: Id) { return this.all().filter((r) => r.smeId === smeId); },
     });
+  const users = Object.assign(new MemTable<User>(), {
+    byMobile(this: MemTable<User>, mobile: string) { return this.all().find((u) => u.mobile === mobile); },
+    byEmail(this: MemTable<User>, email: string) { return this.all().find((u) => u.email === email.toLowerCase()); },
+  });
   const auditLog: AuditEntry[] = [];
 
   return {
@@ -66,6 +72,8 @@ export function createInMemoryStore(): Store {
     factoring: bySme<FactoringRequest>(),
     suppliers: bySme<SmeSupplier>(),
     supplierPayments: bySme<SupplierPayment>(),
+    users,
+    kycSessions: bySme<KycSession>(),
     audit: {
       append: (e) => { auditLog.push({ ...e, at: new Date().toISOString() }); },
       all: () => [...auditLog],

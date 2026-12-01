@@ -27,5 +27,10 @@ services:
     ports: ["3000:3000"]
     depends_on: [db, forecast]
 
+  web:
+    build: ./services/web
+    ports: ["8080:80"]
+    depends_on: [api]
+
 volumes:
   pgdata:

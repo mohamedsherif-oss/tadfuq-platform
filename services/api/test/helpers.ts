@@ -3,6 +3,10 @@ import type { ForecastClient, ForecastRequest, ForecastResponse } from '../src/a
 import { InMemoryFactoringRegistry } from '../src/adapters/fra-registry.js';
 import { MockLoanCore } from '../src/adapters/loan-core.js';
 import { MockPaymentProvider, MockScreeningProvider } from '../src/adapters/payments.js';
+import { MockBankFeed } from '../src/adapters/bank-feed.js';
+import { MockEkycProvider } from '../src/adapters/ekyc.js';
+import { MockSmsProvider } from '../src/adapters/sms.js';
+import { DemoProvisioner } from '../src/demo.js';
 import { buildApp, type Deps } from '../src/app.js';
 import { loadConfig } from '../src/config/index.js';
 import { createInMemoryStore } from '../src/repositories/store.js';
@@ -22,16 +26,23 @@ export class StubForecast implements ForecastClient {
   }
 }
 
-export async function setup(opts: { seed?: boolean } = {}) {
+export async function setup(opts: { seed?: boolean; demo?: boolean } = {}) {
+  const eta = new MockEtaClient();
+  const bankFeed = new MockBankFeed();
   const deps: Deps = {
     config: { ...loadConfig({ NODE_ENV: 'test' }), env: 'test' },
     store: createInMemoryStore(),
-    eta: new MockEtaClient(),
+    eta,
     registry: new InMemoryFactoringRegistry(),
     loanCore: new MockLoanCore(),
     payments: new MockPaymentProvider(),
     screening: new MockScreeningProvider(['sanctioned']),
     forecast: new StubForecast(),
+    sms: new MockSmsProvider(),
+    ekyc: new MockEkycProvider(['29001011234567'], ['sanctioned']),
+    bankFeed,
+    demo: opts.demo ? new DemoProvisioner(eta, bankFeed, () => TODAY) : undefined,
+    fixedOtp: opts.demo ? '123456' : undefined,
     today: () => TODAY,
   };
   const smeId = opts.seed === false ? undefined : (await seedDemo(deps)).smeId;

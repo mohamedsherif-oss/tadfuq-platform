@@ -25,8 +25,17 @@ export class CashflowService {
     const open = all.filter((i) => i.docType === 'I' && !i.paidAt);
     const name = (id: string) => this.store.counterparties.get(id)?.taxRegistrationNo ?? id;
 
+    // A financed invoice has already brought its advance in; only the remainder is still to come.
+    const advanced = new Map<string, number>();
+    for (const r of this.store.factoring.bySme(sme.id).filter((f) => f.kind === 'factoring' && ['accepted', 'disbursed'].includes(f.status))) {
+      for (const aId of r.assessmentIds) {
+        const a = this.store.assessments.get(aId);
+        if (a) advanced.set(a.invoiceId, (advanced.get(a.invoiceId) ?? 0) + a.advancePiastres);
+      }
+    }
     const item = (i: (typeof open)[number]) => ({
-      id: i.id, counterparty: name(i.counterpartyId), amount: toEgp(netAmount(i, adjustments)), due_date: i.dueDate,
+      id: i.id, counterparty: name(i.counterpartyId),
+      amount: toEgp(Math.max(0, netAmount(i, adjustments) - (advanced.get(i.id) ?? 0))), due_date: i.dueDate,
     });
     const history = this.store.invoices.all()
       .filter((i) => i.direction === 'receivable' && i.docType === 'I' && i.etaStatus === 'Valid'

@@ -12,10 +12,12 @@ The licensed parts (loan-management core, eKYC, iScore, banks and payment provid
 
 ```
 services/
-  api/        TypeScript (Node 22, Fastify): SMEs, invoices, credit, factoring, supplier payments, cash-flow
+  api/        TypeScript (Node 22, Fastify): sign-up, e-KYC, SMEs, invoices, credit, factoring, supplier payments, cash-flow
   forecast/   Python (FastAPI, NumPy): cash-flow forecasting model
+  web/        SME Portal (React + Vite, English and Arabic): landing → registration → OTP → company → e-KYC → ETA + bank → dashboard
 db/
   migrations/ PostgreSQL schema
+deploy/       Investor-demo deployment for a shared VPS (Docker Compose + host nginx)
 ```
 
 ## Run it
@@ -34,10 +36,17 @@ npm install
 npm run dev           # loads a fictional demo SME, "Nile Snacks Co.", with a year of ETA invoices
 ```
 
+```bash
+# SME Portal, in a third terminal (proxies /api to :3000)
+cd services/web
+npm install
+npm run dev           # http://localhost:5173
+```
+
 **Option 2: Docker.**
 
 ```bash
-docker compose up --build    # API on :3000, forecast on :8000, PostgreSQL on :5432
+docker compose up --build    # portal on :8080, API on :3000, forecast on :8000, PostgreSQL on :5432
 ```
 
 **Running the tests.**
@@ -46,6 +55,42 @@ docker compose up --build    # API on :3000, forecast on :8000, PostgreSQL on :5
 cd services/api && npm test          # 18 tests: helpers, credit engine, full API flows
 cd services/forecast && pytest       # 5 tests: delay learning, gap detection, API
 ```
+
+## Investor demo on a server
+
+`deploy/` runs the portal, API and forecast next to other apps (for example ERPNext) on one VPS.
+Only the portal container is published, on 127.0.0.1:8180; the host's nginx forwards port 8080 to it.
+
+```bash
+git clone https://github.com/mohamedsherif-oss/tadfuq-platform /opt/tadfuq
+cp /opt/tadfuq/deploy/nginx-tadfuq-demo.conf /etc/nginx/conf.d/tadfuq-demo.conf
+nginx -t && systemctl reload nginx && ufw allow 8080/tcp
+/opt/tadfuq/deploy/deploy.sh          # also the update command: pulls and rebuilds
+```
+
+Demo mode switches on when `NODE_ENV` is not `production` and `ETA_MODE=mock`:
+- the SMS code is always `123456` and is shown on screen;
+- e-KYC, ETA, bank feed, FRA registry, loan core and payments are mocks;
+- any company that registers gets a year of fictional ETA invoices and bank payments under its own name and tax number, so the whole journey works live;
+- "Explore the demo company" on the landing page opens the seeded company, Nile Snacks Co., without registering;
+- everything is in memory, so restarting the API resets the demo.
+
+Sample buttons on each onboarding step (IBAN, national ID, ID photos, ETA credentials) let a presenter go through registration in about two minutes without real documents. Live camera capture needs HTTPS; over plain HTTP the portal falls back to photo upload.
+
+## Portal sign-up and e-KYC API
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| POST | `/auth/register` | Name, Egyptian mobile, email, password; sends an SMS code |
+| POST | `/auth/verify-otp` | Checks the code (5 tries, 5 minutes); returns a session token |
+| POST | `/auth/login` | Mobile or email + password |
+| GET | `/me` | The signed-in user and their company |
+| POST | `/smes/:id/kyc/sessions` | Starts e-KYC for the legal representative (14-digit national ID) |
+| POST | `/kyc/sessions/:id/images` | ID front, ID back, selfie (data URL; only the SHA-256 is kept) |
+| POST | `/kyc/sessions/:id/complete` | Runs the provider's checks and sets the company's KYC status |
+| POST | `/smes/:id/eta/connect` | Stores ETA credentials, imports 13 months of e-invoices, matches bank payments |
+| GET | `/smes/:id/bank/balance` | Balance from the bank feed (opening balance for the forecast) |
+| GET | `/smes/:id/factoring`, `/suppliers`, `/supplier-payments`, `/activity` | Lists for the portal |
 
 ## Demo walkthrough
 

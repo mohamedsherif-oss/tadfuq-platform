@@ -131,3 +131,37 @@ export interface AuditEntry {
   entityId: string;
   details: Record<string, unknown>;
 }
+
+/** A person who signs in to the SME Portal. Identity moves to Keycloak (OIDC) in production. */
+export interface User {
+  id: Id;
+  fullName: string;
+  mobile: string;                   // E.164, e.g. +201001234567
+  email: string;
+  passwordHash: string;             // scrypt, "salt:hash"
+  mobileVerified: boolean;
+  smeId?: Id;                       // the company this user owns
+  role: 'owner';
+  createdAt: string;
+}
+
+/** One e-KYC attempt for the SME's legal representative. Images are not kept, only their hashes. */
+export interface KycSession {
+  id: Id;
+  smeId: Id;
+  userId?: Id;
+  provider: string;
+  providerRef: string;
+  nationalIdNo: string;             // masked except the last 4 digits when returned to clients
+  status: 'started' | 'verified' | 'rejected';
+  documents: { side: 'front' | 'back' | 'selfie'; sha256: string; bytes: number; at: string }[];
+  result?: KycResult;
+  createdAt: string;
+}
+
+export interface KycResult {
+  status: 'verified' | 'rejected';
+  checks: { name: 'document_authentic' | 'data_match' | 'face_match' | 'liveness' | 'sanctions'; passed: boolean; score?: number }[];
+  extracted: { fullName?: string; dateOfBirth?: string; gender?: 'male' | 'female'; governorate?: string };
+  reasons: string[];
+}

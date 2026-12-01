@@ -48,6 +48,24 @@ export class SmeService {
     return sme;
   }
 
+  /** Stores the API credentials the SME created for Tadfuq on its ETA taxpayer profile. */
+  connectEta(smeId: string, creds: { clientId: string; clientSecret: string }, actor: string): Sme {
+    const sme = this.get(smeId);
+    sme.etaCredentials = creds;
+    this.store.smes.put(sme);
+    this.store.audit.append({ actor, action: 'sme.eta_connected', entity: 'sme', entityId: sme.id, details: { clientId: creds.clientId } });
+    return sme;
+  }
+
+  /** First month on ETA e-invoicing; from the taxpayer profile, or the earliest document we have seen. */
+  setEtaOnboardedOn(smeId: string, day: string) {
+    const sme = this.get(smeId);
+    if (sme.etaOnboardedOn && sme.etaOnboardedOn <= day) return sme;
+    sme.etaOnboardedOn = day;
+    this.store.smes.put(sme);
+    return sme;
+  }
+
   get(smeId: string): Sme {
     const sme = this.store.smes.get(smeId);
     if (!sme) throw notFound('SME');

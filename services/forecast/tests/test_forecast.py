@@ -49,6 +49,24 @@ def test_detects_gap_and_proposes_receivables_to_factor():
     assert ids[0] == "big"            # largest receivable first
 
 
+def test_scheduled_inflows_land_on_their_date_with_no_delay():
+    base = dict(as_of=TODAY, opening_balance=0, horizon_days=30, min_buffer=50_000,
+                receivables=[], payables=[model.Item("p1", "sup", 100_000, d(10))], history=[], recurring=[])
+    without = model.forecast(**base)
+    assert without["gaps"]
+    out = model.forecast(**base, scheduled_inflows=[model.Item("payout", "TADFUQ", 200_000, d(0))])
+    assert out["daily"][0]["p10"] == 200_000
+    assert out["gaps"] == []
+
+
+def test_overdue_receivable_is_not_counted_as_cash_today():
+    out = model.forecast(TODAY, 100_000, 60, 0,
+                         receivables=[model.Item("late", "fast", 70_000, d(-80))], payables=[],
+                         history=[model.History("fast", d(-200 + k), d(-198 + k)) for k in range(5)], recurring=[])
+    assert out["daily"][0]["p90"] == 100_000
+    assert out["daily"][model.UNPAID_CENSOR_EXTRA]["p50"] == 170_000
+
+
 def test_results_are_reproducible():
     args = dict(as_of=TODAY, opening_balance=0, horizon_days=30, min_buffer=0,
                 receivables=[model.Item("r", "new-buyer", 10_000, d(10))], payables=[], history=[], recurring=[])

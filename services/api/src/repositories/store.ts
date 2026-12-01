@@ -32,12 +32,16 @@ export interface Table<T extends { id: Id }> {
 
 class MemTable<T extends { id: Id }> implements Table<T> {
   protected rows = new Map<Id, T>();
+  clear() { this.rows.clear(); }
   get(id: Id) { const r = this.rows.get(id); return r ? structuredClone(r) : undefined; }
   put(row: T) { this.rows.set(row.id, structuredClone(row)); return row; }
   all() { return [...this.rows.values()].map((r) => structuredClone(r)); }
 }
 
-export function createInMemoryStore(): Store {
+/** In-memory store with a reset for demo deployments. The audit log is append-only in every real store. */
+export type InMemoryStore = Store & { reset(): void };
+
+export function createInMemoryStore(): InMemoryStore {
   const counterparties = Object.assign(new MemTable<Counterparty>(), {
     byTaxNo(this: MemTable<Counterparty>, taxNo: string) {
       return this.all().find((c) => c.taxRegistrationNo === taxNo);
@@ -56,9 +60,7 @@ export function createInMemoryStore(): Store {
       bySme(this: MemTable<T>, smeId: Id) { return this.all().filter((r) => r.smeId === smeId); },
     });
   const auditLog: AuditEntry[] = [];
-
-  return {
-    newId: () => randomUUID(),
+  const tables = {
     smes: new MemTable<Sme>(),
     counterparties,
     invoices,
@@ -66,6 +68,12 @@ export function createInMemoryStore(): Store {
     factoring: bySme<FactoringRequest>(),
     suppliers: bySme<SmeSupplier>(),
     supplierPayments: bySme<SupplierPayment>(),
+  };
+
+  return {
+    newId: () => randomUUID(),
+    ...tables,
+    reset: () => { for (const t of Object.values(tables)) t.clear(); auditLog.length = 0; },
     audit: {
       append: (e) => { auditLog.push({ ...e, at: new Date().toISOString() }); },
       all: () => [...auditLog],

@@ -41,6 +41,7 @@ class ForecastIn(BaseModel):
     min_buffer: float = Field(default=0, ge=0)
     receivables: list[ItemIn] = []
     payables: list[ItemIn] = []
+    scheduled_inflows: list[ItemIn] = []   # known dates, no buyer delay (e.g. factoring payouts)
     history: list[HistoryIn] = []
     recurring_outflows: list[RecurringIn] = []
 
@@ -61,4 +62,5 @@ def run_forecast(body: ForecastIn) -> dict:
         payables=[model.Item(**i.model_dump()) for i in body.payables],
         history=[model.History(**h.model_dump()) for h in body.history],
         recurring=[model.Recurring(**r.model_dump()) for r in body.recurring_outflows],
+        scheduled_inflows=[model.Item(**i.model_dump()) for i in body.scheduled_inflows],
     )

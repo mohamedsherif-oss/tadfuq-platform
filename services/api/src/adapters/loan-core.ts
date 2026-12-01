@@ -20,5 +20,6 @@ export interface LoanCore {
 
 export class MockLoanCore implements LoanCore {
   readonly booked: BookingRequest[] = [];
+  reset() { this.booked.length = 0; }
   async book(req: BookingRequest) { this.booked.push(req); return { contractId: `LC-${req.externalRef}` }; }
 }

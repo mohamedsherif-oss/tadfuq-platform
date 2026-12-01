@@ -16,6 +16,9 @@ export class InMemoryFactoringRegistry implements FactoringRegistry {
   private frozen = new Map<string, { ref: string; by: string }>();
   constructor(private readonly factorId = 'TADFUQ') {}
 
+  /** Demo resets only. */
+  reset() { this.frozen.clear(); }
+
   /** Simulates an invoice already financed by another factor. */
   markFinancedElsewhere(invoiceUuid: string) { this.frozen.set(invoiceUuid, { ref: `EXT-${invoiceUuid}`, by: 'OTHER-FACTOR' }); }
 
@@ -25,7 +28,7 @@ export class InMemoryFactoringRegistry implements FactoringRegistry {
   }
   async freeze(invoiceUuid: string, contractRef: string) {
     if (this.frozen.has(invoiceUuid)) throw new Error(`Invoice ${invoiceUuid} is already frozen`);
-    const ref = `FRZ-${contractRef}-${invoiceUuid.slice(0, 8)}`;
+    const ref = `FRZ-${contractRef.slice(0, 8)}-${invoiceUuid.slice(-8)}`;
     this.frozen.set(invoiceUuid, { ref, by: this.factorId });
     return { freezeRef: ref };
   }

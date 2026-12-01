@@ -90,6 +90,12 @@ export interface FactoringRequest {
   registryFreezeRefs: string[];
   loanCoreRef?: string;
   disbursementRef?: string;
+  disbursedOn?: string;             // YYYY-MM-DD
+  acceptedBy?: string;              // maker: the SME user who accepted the offer
+  acceptedAt?: string;
+  decidedBy?: string;               // checker: the analyst who approved or declined
+  decidedAt?: string;
+  decisionNote?: string;
   createdAt: string;
 }
 
@@ -114,6 +120,7 @@ export interface SupplierPayment {
   mode: 'own_funds' | 'supplier_finance';
   amountPiastres: number;
   scheduledFor: string;
+  repaymentDate?: string;           // supplier finance: when the SME repays Tadfuq
   etaInvoiceUuid?: string;
   status: SupplierPaymentStatus;
   approvalsRequired: number;

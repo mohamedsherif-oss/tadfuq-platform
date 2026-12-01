@@ -35,6 +35,7 @@ export class MockPaymentProvider implements PaymentProvider {
   readonly submitted: TransferInstruction[] = [];
   private statuses = new Map<string, 'pending' | 'paid' | 'failed'>();
 
+  reset() { this.submitted.length = 0; this.statuses.clear(); }
   async verifyAccount(_iban: string, accountName: string) {
     return accountName.trim().length > 2 ? { verified: true } : { verified: false, reason: 'name mismatch' };
   }

@@ -1,0 +1,40 @@
+# Investor demo on a single small VPS: Caddy (web + HTTPS) → API → forecast.
+# Fictional data only, held in memory: no database and no customer data, so it
+# can run outside Egypt. Real customer data must stay in Egypt (FRA Decree 139).
+#
+#   cd deploy && cp .env.example .env && docker compose up -d --build
+name: tadfuq-demo
+
+services:
+  web:
+    build: ../web
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-:80}
+      DEMO_AUTH: ${DEMO_AUTH:-off}
+      DEMO_USER: ${DEMO_USER:-demo}
+      DEMO_PASSWORD_HASH: ${DEMO_PASSWORD_HASH:-}
+    volumes:
+      - caddy_data:/data          # HTTPS certificates survive restarts
+      - caddy_config:/config
+    depends_on: [api]
+
+  api:
+    build: ../services/api
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      ETA_MODE: mock
+      DEMO_MODE: "true"           # loads the fictional SME and enables "Reset demo"
+      FORECAST_URL: http://forecast:8000
+    depends_on: [forecast]
+
+  forecast:
+    build: ../services/forecast
+    restart: unless-stopped
+
+volumes:
+  caddy_data:
+  caddy_config:

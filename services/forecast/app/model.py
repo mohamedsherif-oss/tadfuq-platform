@@ -1,4 +1,4 @@
-"""Cash-flow forecasting model, v0.1.
+"""Cash-flow forecasting model, v0.2 (v0.2: overdue invoices are never counted as already paid; known inflows such as factoring payouts).
 
 What it does
 ------------
@@ -27,7 +27,7 @@ from datetime import date, timedelta
 
 import numpy as np
 
-MODEL_VERSION = "mc-delay-v0.1"
+MODEL_VERSION = "mc-delay-v0.2"
 MIN_SAMPLES = 3           # below this, a buyer's own history is blended with the pool
 PRIOR_WEIGHT = 5          # how many "pseudo-observations" the pooled prior is worth
 DEFAULT_DELAYS = np.array([0, 0, 5, 10, 15, 30, 45])  # used when nobody has history yet
@@ -105,6 +105,7 @@ def forecast(
     payables: list[Item],
     history: list[History],
     recurring: list[Recurring],
+    scheduled_inflows: list[Item] | None = None,
     runs: int = 1000,
     seed: int = 42,
 ) -> dict:
@@ -126,9 +127,19 @@ def forecast(
 
     # Stochastic inflows: each receivable arrives at due date + sampled delay.
     inflow = np.zeros((runs, days))
+    # Known inflows (e.g. a factoring payout) land on their date in every run.
+    for known in scheduled_inflows or []:
+        idx = max(0, (known.due_date - as_of).days)
+        if idx < days:
+            inflow[:, idx] += known.amount
     expected_day: dict[str, float] = {}
     for rec in receivables:
         lateness = sample(rec.counterparty, runs)
+        # An invoice already overdue has not been paid yet: a draw that says it was
+        # paid in the past is replaced by "paid UNPAID_CENSOR_EXTRA days from now".
+        overdue = max(0, (as_of - rec.due_date).days)
+        if overdue:
+            lateness = np.where(lateness <= overdue, overdue + UNPAID_CENSOR_EXTRA, lateness)
         arrival = np.maximum(0, (rec.due_date - as_of).days + lateness)
         expected_day[rec.id] = float(np.median(arrival))
         inside = arrival < days

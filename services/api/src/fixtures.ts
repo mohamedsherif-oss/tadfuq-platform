@@ -15,6 +15,10 @@ export const DEMO = {
   supplier: { taxRegistrationNo: '400000001', legalName: 'Packaging Supplies (demo)' },
 };
 
+/** Demo invoices the mock FRA registry treats specially. */
+export const REGISTRY_ELSEWHERE = 'INV-2026-108';
+export const REGISTRY_MISSING = 'INV-2026-109';
+
 export interface DemoPayment { internalId: string; paidAt: string; total: number; payerName: string }
 export interface DemoData { docs: EtaDocumentSummary[]; payments: DemoPayment[] }
 
@@ -56,6 +60,13 @@ export function demoData(today: string, sme: { taxRegistrationNo: string; legalN
   sale(DEMO.buyers.hyper, -20, 450_000, 60, 'INV-2026-101');
   sale(DEMO.buyers.chain, -10, 300_000, 90, 'INV-2026-102');
   sale(DEMO.buyers.kiosk, -5, 80_000, 30, 'INV-2026-103');
+  // More open invoices, each showing a reason an invoice can or can't be financed.
+  sale(DEMO.buyers.hyper, -3, 220_000, 45, 'INV-2026-104');
+  sale(DEMO.buyers.chain, -1, 95_000, 60, 'INV-2026-105');
+  sale(DEMO.buyers.kiosk, -4, 8_500, 30, 'INV-2026-106');        // below the EGP 10,000 minimum
+  sale(DEMO.buyers.chain, -2, 180_000, 150, 'INV-2026-107');     // due in more than 120 days
+  sale(DEMO.buyers.hyper, -8, 140_000, 60, 'INV-2026-108');      // financed elsewhere (FRA registry)
+  sale(DEMO.buyers.hyper, -1, 160_000, 60, 'INV-2026-109');      // not on the FRA registry yet
   docs.push({
     uuid: `${prefix}-cn-1`, internalId: 'CN-2026-001', typeName: 'C', status: 'Valid',
     issuerId: sme.taxRegistrationNo, issuerName: sme.legalName, receiverId: DEMO.buyers.hyper.taxRegistrationNo,

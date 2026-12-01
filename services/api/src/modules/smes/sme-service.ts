@@ -74,7 +74,13 @@ export class SmeService {
 
   /** Public view: never return ETA credentials. */
   static view(sme: Sme) {
-    const { etaCredentials, ...rest } = sme;
-    return { ...rest, etaConnected: Boolean(etaCredentials) };
+    const { etaCredentials, payoutAccount, owners, kycAttempts, ...rest } = sme;
+    const acc = payoutAccount && (({ testAmountPiastres, iban, ...a }) => ({ ...a, ibanLast4: iban.slice(-4) }))(payoutAccount);
+    return {
+      ...rest, etaConnected: Boolean(etaCredentials), payoutAccount: acc,
+      owners: owners?.map((o) => ({ ...o, idNumber: `****${o.idNumber.slice(-4)}` })),
+      terms: rest.terms && { ...rest.terms, creditLimit: rest.terms.creditLimitPiastres / 100 },
+      etaLink: rest.etaLink && { ...rest.etaLink, turnover12m: rest.etaLink.turnover12mPiastres / 100, proposedLimit: rest.etaLink.proposedLimitPiastres / 100 },
+    };
   }
 }

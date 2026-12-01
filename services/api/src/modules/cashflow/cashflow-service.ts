@@ -3,6 +3,7 @@ import type { Sme } from '../../domain/types.js';
 import { toEgp } from '../../lib/money.js';
 import type { Store } from '../../repositories/store.js';
 import { netAmount } from '../credit/scoring.js';
+import { balancesAt } from '../financing/balances.js';
 
 export interface CashflowInput {
   openingBalanceEgp: number;          // from the SME's bank feed, or entered by the SME
@@ -33,6 +34,19 @@ export class CashflowService {
         if (a) advanced.set(a.invoiceId, (advanced.get(a.invoiceId) ?? 0) + a.advancePiastres);
       }
     }
+    // Platform advances. Factoring model: the advance came in, the buyer pays Tadfuq, the remainder comes later.
+    // Advance model: the buyer still pays the client, and the client repays Tadfuq on the repayment date.
+    const repayments: { id: string; counterparty: string; amount: number; due_date: string }[] = [];
+    for (const a of this.store.advances.bySme(sme.id).filter((x) => ['active', 'overdue'].includes(x.status))) {
+      const b = balancesAt(a, today);
+      if (a.model === 'factoring') {
+        const sum = a.invoiceNets.reduce((s, n) => s + n.netPiastres, 0) || 1;
+        for (const n of a.invoiceNets) advanced.set(n.invoiceId, (advanced.get(n.invoiceId) ?? 0) + Math.round((b.principalOutstanding * n.netPiastres) / sum));
+      } else if (b.settleToday > 0) {
+        const due = b.effectiveDue < today ? today : b.effectiveDue;
+        repayments.push({ id: a.id, counterparty: 'TADFUQ', amount: toEgp(b.daysPastDue > 0 ? b.settleToday : b.scheduledRepay - b.paid), due_date: due });
+      }
+    }
     const item = (i: (typeof open)[number]) => ({
       id: i.id, counterparty: name(i.counterpartyId),
       amount: toEgp(Math.max(0, netAmount(i, adjustments) - (advanced.get(i.id) ?? 0))), due_date: i.dueDate,
@@ -48,7 +62,7 @@ export class CashflowService {
       horizon_days: input.horizonDays ?? 90,
       min_buffer: input.minBufferEgp,
       receivables: open.filter((i) => i.direction === 'receivable').map(item),
-      payables: open.filter((i) => i.direction === 'payable').map(item),
+      payables: [...open.filter((i) => i.direction === 'payable').map(item), ...repayments],
       history,
       recurring_outflows: input.recurringOutflows ?? [],
     };

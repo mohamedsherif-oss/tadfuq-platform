@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { EkycProvider } from '../../adapters/ekyc.js';
 import type { KycSession, Sme } from '../../domain/types.js';
-import { conflict, notFound, unprocessable } from '../../lib/errors.js';
+import { AppError, conflict, notFound, unprocessable } from '../../lib/errors.js';
 import { maskNationalId, parseNationalId } from '../../lib/national-id.js';
 import type { Store } from '../../repositories/store.js';
 import type { SmeService } from '../smes/sme-service.js';
@@ -14,6 +14,8 @@ export class EkycService {
 
   async start(sme: Sme, input: { fullName: string; nationalIdNo: string; userId?: string }, actor: string): Promise<KycSession> {
     if (sme.kycStatus === 'verified') throw conflict('Identity is already verified');
+    const recent = (sme.kycAttempts ?? []).filter((t) => Date.now() - Date.parse(t) < 24 * 3_600_000);
+    if (recent.length >= 3) throw new AppError(429, 'kyc_attempts', 'You have used the 3 attempts allowed in 24 hours: try again tomorrow or call Tadfuq');
     const nationalIdNo = input.nationalIdNo.replace(/\s+/g, '');
     if (!parseNationalId(nationalIdNo)) throw unprocessable('Enter the 14-digit national ID number as printed on the card');
     const { providerRef } = await this.provider.startSession({ fullName: input.fullName, nationalIdNo });
@@ -22,6 +24,8 @@ export class EkycService {
       nationalIdNo, status: 'started', documents: [], createdAt: new Date().toISOString(),
     };
     this.store.kycSessions.put(session);
+    sme.kycAttempts = [...recent, new Date().toISOString()];
+    this.store.smes.put(sme);
     this.store.audit.append({ actor, action: 'kyc.started', entity: 'kyc_session', entityId: session.id, details: { smeId: sme.id, provider: this.provider.name } });
     return session;
   }
@@ -59,7 +63,21 @@ export class EkycService {
     this.store.kycSessions.put(session);
     this.store.audit.append({ actor: `ekyc:${this.provider.name}`, action: 'kyc.completed', entity: 'kyc_session', entityId: session.id, details: { status: result.status, reasons: result.reasons, requestedBy: actor } });
     this.smes.setKycStatus(session.smeId, result.status, `ekyc:${this.provider.name}`);
+    // The verified name goes on the agreements; the selfie fingerprint backs sign-in with a live selfie.
+    const user = session.userId ? this.store.users.get(session.userId) : undefined;
+    if (user && result.status === 'verified') {
+      user.fullName = result.extracted.fullName ?? user.fullName;
+      user.identityPhotoSha256 = session.documents.find((d) => d.side === 'selfie')?.sha256;
+      this.store.users.put(user);
+    }
     return session;
+  }
+
+  /** For the self-service password reset: last 4 of the national ID and the date of birth, once verified. */
+  identityOf(smeId: string | undefined) {
+    if (!smeId) return undefined;
+    const s = this.store.kycSessions.bySme(smeId).filter((x) => x.status === 'verified').at(-1);
+    return s && { nidLast4: s.nationalIdNo.slice(-4), dob: s.result?.extracted.dateOfBirth ?? '' };
   }
 
   latest(smeId: string): KycSession | undefined {

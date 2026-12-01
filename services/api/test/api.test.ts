@@ -143,7 +143,7 @@ describe('cash-flow manager', () => {
       payload: { openingBalance: 150_000, minBuffer: 50_000, recurringOutflows: [{ name: 'Salaries', amount: 180_000, day_of_month: 25 }] } });
     expect(res.statusCode).toBe(200);
     const sent = (deps.forecast as StubForecast).last!;
-    expect(sent.receivables.map((r) => r.amount).sort()).toEqual([300_000, 430_000, 70_000, 80_000].sort());
+    expect(sent.receivables.map((r) => r.amount).sort()).toEqual([300_000, 430_000, 70_000, 80_000, 220_000, 95_000, 8_500, 180_000, 140_000, 160_000].sort());
     expect(sent.payables).toHaveLength(2);
     expect(sent.history.some((h) => h.paid_date)).toBe(true);
     expect(res.json().financing_candidates[0].internalId).toBeDefined();

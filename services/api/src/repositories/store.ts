@@ -1,4 +1,5 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import type { Advance, AdvisoryRequest, Complaint, CompanyDocument, ContactMessage, SignInRecord } from '../domain/platform.js';
 import type {
   AuditEntry, Counterparty, CreditAssessment, FactoringRequest, Id, Invoice, KycSession, Sme,
   SmeSupplier, SupplierPayment, User,
@@ -23,7 +24,18 @@ export interface Store {
   supplierPayments: Table<SupplierPayment> & { bySme(smeId: Id): SupplierPayment[] };
   users: Table<User> & { byMobile(mobile: string): User | undefined; byEmail(email: string): User | undefined };
   kycSessions: Table<KycSession> & { bySme(smeId: Id): KycSession[] };
-  audit: { append(entry: Omit<AuditEntry, 'at'>): void; all(): AuditEntry[] };
+  signIns: Table<SignInRecord>;
+  advances: Table<Advance> & { bySme(smeId: Id): Advance[]; byRef(ref: string): Advance | undefined };
+  documents: Table<CompanyDocument> & { bySme(smeId: Id): CompanyDocument[] };
+  /** Document files. Production: object storage in Egypt, encrypted. */
+  files: Map<Id, Buffer>;
+  advisory: Table<AdvisoryRequest>;
+  complaints: Table<Complaint>;
+  contactMessages: Table<ContactMessage>;
+  /** Human-readable references: TQ-24201, ADV-10001, CMP-10001, TQV-... */
+  nextRef(kind: 'advance' | 'advisory' | 'complaint'): string;
+  /** Append-only and hash-chained: each entry carries a fingerprint of itself and of the one before. */
+  audit: { append(entry: Omit<AuditEntry, 'at' | 'hash' | 'prevHash'>): void; all(): AuditEntry[] };
 }
 
 export interface Table<T extends { id: Id }> {
@@ -62,6 +74,10 @@ export function createInMemoryStore(): Store {
     byEmail(this: MemTable<User>, email: string) { return this.all().find((u) => u.email === email.toLowerCase()); },
   });
   const auditLog: AuditEntry[] = [];
+  const seq = { advance: 24200, advisory: 10000, complaint: 10000 };
+  const advances = Object.assign(bySme<Advance>(), {
+    byRef(this: MemTable<Advance>, ref: string) { return this.all().find((a) => a.ref === ref); },
+  });
 
   return {
     newId: () => randomUUID(),
@@ -74,8 +90,24 @@ export function createInMemoryStore(): Store {
     supplierPayments: bySme<SupplierPayment>(),
     users,
     kycSessions: bySme<KycSession>(),
+    signIns: new MemTable<SignInRecord>(),
+    advances,
+    documents: bySme<CompanyDocument>(),
+    files: new Map(),
+    advisory: new MemTable<AdvisoryRequest>(),
+    complaints: new MemTable<Complaint>(),
+    contactMessages: new MemTable<ContactMessage>(),
+    nextRef: (kind) => {
+      seq[kind]++;
+      return kind === 'advance' ? `TQ-${seq.advance}` : kind === 'advisory' ? `ADV-${seq.advisory}` : `CMP-${seq.complaint}`;
+    },
     audit: {
-      append: (e) => { auditLog.push({ ...e, at: new Date().toISOString() }); },
+      append: (e) => {
+        const prevHash = auditLog.at(-1)?.hash ?? 'GENESIS';
+        const at = new Date().toISOString();
+        const hash = createHash('sha256').update(JSON.stringify({ ...e, at, prevHash })).digest('hex');
+        auditLog.push(Object.freeze({ ...e, at, prevHash, hash }));
+      },
       all: () => [...auditLog],
     },
   };

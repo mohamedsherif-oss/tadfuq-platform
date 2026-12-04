@@ -102,7 +102,7 @@ export class SupplierPaymentService {
       smePaidPayables: smeInvoices.filter((i) => i.direction === 'payable' && i.docType === 'I')
         .map((i) => ({ counterpartyId: i.counterpartyId, dueDate: i.dueDate, paidAt: i.paidAt, totalPiastres: i.totalPiastres })),
       smeExposurePiastres: exposure,
-      alreadyFinanced: (await this.registry.check(payable.etaUuid)).alreadyFinanced,
+      alreadyFinanced: Boolean((await this.registry.check(payable.etaUuid)).frozenBy),
       today, policy: this.creditPolicy,
     });
     if (!r.eligible) throw unprocessable(`Supplier finance declined: ${r.reasons.join('; ')}`);

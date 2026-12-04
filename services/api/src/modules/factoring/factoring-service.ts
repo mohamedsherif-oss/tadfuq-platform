@@ -58,7 +58,7 @@ export class FactoringService {
         invoice, adjustments, sme, smeInvoices, buyer,
         buyerHistory: this.invoices.buyerHistory(buyer.id).filter((h) => h.dueDate < invoice.dueDate || h.paidAt),
         buyerExposurePiastres: this.buyerExposure(buyer.id),
-        alreadyFinanced: registry.alreadyFinanced,
+        alreadyFinanced: registry.alreadyFinanced || Boolean(registry.frozenBy),
         today, policy: this.policy,
       });
       const assessment: CreditAssessment = {
@@ -111,7 +111,7 @@ export class FactoringService {
 
     // 1. Re-check and freeze every invoice on the FRA registry (mandatory before paying).
     for (const inv of invoices) {
-      if ((await this.registry.check(inv.etaUuid)).alreadyFinanced) {
+      if ((await this.registry.check(inv.etaUuid)).frozenBy) {
         await this.releaseAll(req);
         req.status = 'cancelled'; this.store.factoring.put(req);
         throw conflict(`Invoice ${inv.internalId ?? inv.etaUuid} was financed elsewhere since the offer`);

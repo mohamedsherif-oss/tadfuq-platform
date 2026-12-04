@@ -1,0 +1,35 @@
+# Investor demo on a shared VPS (next to other apps such as ERPNext).
+# Only the web container is published, and only on 127.0.0.1: the host's nginx
+# forwards a public port to it. Docker would otherwise bypass the ufw firewall.
+#
+# Demo mode = mock ETA, e-KYC, SMS, bank and payment adapters with fictional data.
+# It switches on automatically because NODE_ENV is not "production" and ETA_MODE is "mock".
+# Data is kept in memory: every restart gives a fresh demo.
+#
+# Run from the repository root:
+#   docker compose -p tadfuq -f deploy/docker-compose.demo.yml up -d --build
+
+services:
+  forecast:
+    build: ../services/forecast
+    restart: unless-stopped
+    mem_limit: 512m
+
+  api:
+    build: ../services/api
+    restart: unless-stopped
+    mem_limit: 512m
+    environment:
+      NODE_ENV: development
+      PORT: "3000"
+      ETA_MODE: mock
+      SEED_DEMO: "true"
+      FORECAST_URL: http://forecast:8000
+    depends_on: [forecast]
+
+  web:
+    build: ../services/web
+    restart: unless-stopped
+    mem_limit: 128m
+    ports: ["127.0.0.1:8180:80"]
+    depends_on: [api]

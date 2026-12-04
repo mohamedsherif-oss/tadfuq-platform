@@ -48,6 +48,24 @@ export class SmeService {
     return sme;
   }
 
+  /** Stores the API credentials the SME created for Tadfuq on its ETA taxpayer profile. */
+  connectEta(smeId: string, creds: { clientId: string; clientSecret: string }, actor: string): Sme {
+    const sme = this.get(smeId);
+    sme.etaCredentials = creds;
+    this.store.smes.put(sme);
+    this.store.audit.append({ actor, action: 'sme.eta_connected', entity: 'sme', entityId: sme.id, details: { clientId: creds.clientId } });
+    return sme;
+  }
+
+  /** First month on ETA e-invoicing; from the taxpayer profile, or the earliest document we have seen. */
+  setEtaOnboardedOn(smeId: string, day: string) {
+    const sme = this.get(smeId);
+    if (sme.etaOnboardedOn && sme.etaOnboardedOn <= day) return sme;
+    sme.etaOnboardedOn = day;
+    this.store.smes.put(sme);
+    return sme;
+  }
+
   get(smeId: string): Sme {
     const sme = this.store.smes.get(smeId);
     if (!sme) throw notFound('SME');
@@ -56,7 +74,13 @@ export class SmeService {
 
   /** Public view: never return ETA credentials. */
   static view(sme: Sme) {
-    const { etaCredentials, ...rest } = sme;
-    return { ...rest, etaConnected: Boolean(etaCredentials) };
+    const { etaCredentials, payoutAccount, owners, kycAttempts, ...rest } = sme;
+    const acc = payoutAccount && (({ testAmountPiastres, iban, ...a }) => ({ ...a, ibanLast4: iban.slice(-4) }))(payoutAccount);
+    return {
+      ...rest, etaConnected: Boolean(etaCredentials), payoutAccount: acc,
+      owners: owners?.map((o) => ({ ...o, idNumber: `****${o.idNumber.slice(-4)}` })),
+      terms: rest.terms && { ...rest.terms, creditLimit: rest.terms.creditLimitPiastres / 100 },
+      etaLink: rest.etaLink && { ...rest.etaLink, turnover12m: rest.etaLink.turnover12mPiastres / 100, proposedLimit: rest.etaLink.proposedLimitPiastres / 100 },
+    };
   }
 }

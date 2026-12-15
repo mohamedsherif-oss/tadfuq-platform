@@ -82,7 +82,8 @@ Moe's answers on the draft "Limitless Finance System Manual" v2.0 (30 Nov 2026):
 
 - Stack confirmed: TypeScript/Fastify API, PostgreSQL, Redis + BullMQ, Keycloak, Apache Fineract as loan core, own factoring engine. FastFactoring (open-source, Python) was considered and not used.
 - Build steps: 0 groundwork, 1 database, 2 Redis, 3 authentication, 4 onboarding, 5 credit engine v2, 6 factoring core, 7 Buyer Portal, 8 funding and Partner Bank Portal, 9 supplier payments and forecast, 10 Odoo accounting, 11 compliance, 12 front ends, 13 deployment.
-- Steps 0–3 done on branch build/r0-foundation of mohamedsherif-oss/tadfuq-platform.
+- Steps 0–4 done on branch build/r0-foundation of mohamedsherif-oss/tadfuq-platform (step 4 = onboarding: sign-up, ETA link and proposed limit, payout test transfer, documents, owners, eKYC, submit, team invites).
+- Company roles (owner, signatory, finance manager, viewer) are kept per company in Tadfuq's database, not in Keycloak.
 
 ## 8. Documents
 

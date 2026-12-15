@@ -17,6 +17,8 @@ export interface Sme {
   decisionNote?: string;
   payoutBank?: string;
   payoutAccountHolder?: string;
+  /** Financing facility: set only by an approved credit review. */
+  facility?: Facility;
   commercialRegistryNo?: string;
   etaOnboardedOn?: string;          // YYYY-MM-DD
   iscoreScore?: number;             // optional iScore SME score
@@ -31,6 +33,9 @@ export interface Counterparty {
   taxRegistrationNo: string;
   legalName: string;
   iscoreBand?: 'A' | 'B' | 'C' | 'D' | 'E';
+  iscoreCheckedAt?: string;
+  /** Registered buyers confirm invoices and pay Tadfuq directly (collection route 1). */
+  buyerPortalStatus?: 'not_registered' | 'invited' | 'registered' | 'suspended';
   blocked: boolean;
   defaultPaymentTermsDays: number;
 }
@@ -205,14 +210,14 @@ export interface CompanyUser {
   updatedAt: string;
 }
 
-export type DocumentType = 'commercial_register' | 'tax_card' | 'signatory_national_id' | 'bank_letter' | 'other';
+export type DocumentType = 'commercial_register' | 'tax_card' | 'signatory_national_id' | 'bank_letter' | 'bank_statement' | 'other';
 
 export interface SmeDocument {
   id: Id;
   smeId: Id;
   docType: DocumentType;
   fileName: string;
-  contentType: 'application/pdf' | 'image/jpeg' | 'image/png';
+  contentType: 'application/pdf' | 'image/jpeg' | 'image/png' | 'text/csv';
   sizeBytes: number;
   sha256: string;
   storageKey: string;
@@ -266,4 +271,60 @@ export interface PayoutVerification {
   sentAt?: string;
   expiresAt?: string;
   createdAt: string;
+}
+
+export interface Facility {
+  status: 'none' | 'active' | 'suspended' | 'expired';
+  limitPiastres?: number;
+  sellerScore?: number;
+  sellerGrade?: 'A' | 'B' | 'C' | 'D';
+  approvedAt?: string;
+  reviewDueOn?: string;            // annual review date; no new financing after it
+  reviewId?: string;
+}
+
+export interface BureauReport {
+  id: Id;
+  subjectType: 'sme' | 'buyer';
+  subjectId: Id;
+  taxNo: string;
+  provider: string;
+  providerRef: string;
+  score?: number;
+  band?: 'A' | 'B' | 'C' | 'D' | 'E';
+  summary: BureauSummary;
+  pulledBy: string;
+  pulledAt: string;
+}
+
+export interface BureauSummary {
+  activeFacilitiesPiastres: number;
+  overdueAccounts: number;
+  worstDaysPastDue: number;        // over the last 24 months
+  returnedCheques12m: number;
+  writtenOff: boolean;             // any written-off or legal-action account
+  inquiries6m: number;
+}
+
+export interface CreditReview {
+  id: Id;
+  smeId: Id;
+  kind: 'initial' | 'annual' | 'ad_hoc';
+  status: 'draft' | 'proposed' | 'approved' | 'rejected' | 'superseded';
+  policyVersion: string;
+  inputs: Record<string, unknown>;
+  sellerScore: number;
+  sellerGrade: 'A' | 'B' | 'C' | 'D';
+  scoreBreakdown: Record<string, number>;
+  ruleLimitPiastres: number;
+  hardStops: string[];
+  flags: string[];
+  recommendation: 'approve' | 'decline';
+  decision?: 'approve' | 'decline';
+  proposedLimitPiastres?: number;
+  officerNote?: string;
+  approvalId?: string;
+  createdBy: string;
+  createdAt: string;
+  decidedAt?: string;
 }

@@ -9,17 +9,17 @@ Founders: Bassel Rahmy (CEO), Waleid Gamal Eldien (Chairman), Mohamed Sherif Abd
 ```
 services/api/       TypeScript, Node 22, Fastify 5, Zod. Domain logic and HTTP API
   src/adapters/     ETA, FRA registry, loan core (Fineract + mock), payments, forecast, SMS (Cequens), eKYC (ID check, face match),
-                    user directory (Keycloak admin), document storage (encrypted)
+                    user directory (Keycloak admin), document storage (encrypted), credit bureau (I-Score, mock until contract)
   src/auth/         Keycloak token checks, roles → permissions, FRA 140 second step (SMS + location / selfie)
   src/infra/        Redis key-value: idempotency keys, locks, rate limits
   src/modules/      smes, onboarding (sign-up, application, documents, owners, identity, test transfer, team), invoices,
-                    credit (scoring), factoring, payments, cashflow, approvals (maker-checker)
+                    credit (invoice scoring, company reviews), factoring, payments, cashflow, approvals (maker-checker)
   src/repositories/ Store interface (async): PostgreSQL (pg-store.ts) and in-memory (tests)
   src/jobs/         background jobs; src/worker.ts runs them on BullMQ
   src/db/migrate.ts applies db/migrations in order, refuses edited migrations
   test/             vitest: unit, API flows, platform (auth, idempotency, Fineract), PostgreSQL guarantees
 services/forecast/  Python, FastAPI, NumPy. Monte Carlo cash-flow forecast (model "mc-delay-v0.1")
-db/migrations/      PostgreSQL schema (001_init, 002_foundation, 003_onboarding). Never edit one that has run: add a new file
+db/migrations/      PostgreSQL schema (001_init, 002_foundation, 003_onboarding, 004_credit). Never edit one that has run: add a new file
 infra/keycloak/     the two realms (tadfuq-customers, tadfuq-staff), imported on start
 infra/fineract/     one-time product and charge set-up
 docs/               CONTEXT.md (background and decisions)
@@ -29,7 +29,7 @@ docs/               CONTEXT.md (background and decisions)
 
 ```bash
 cd services/api && npm install && npm run dev      # seeds demo SME "Nile Snacks Co."; in-memory unless DATABASE_URL is set
-cd services/api && npm test && npm run typecheck   # 47 tests, in-memory (PostgreSQL- and Keycloak-only ones skip)
+cd services/api && npm test && npm run typecheck   # 60 tests, in-memory (PostgreSQL- and Keycloak-only ones skip)
 TEST_KEYCLOAK_URL=http://localhost:8080 npm test   # adds the live Keycloak directory test
 cd services/api && npm run test:pg                 # same tests on PostgreSQL + Redis (local servers)
 cd services/api && npm run migrate                 # apply migrations to DATABASE_URL
@@ -60,7 +60,9 @@ Run the tests (in-memory and `test:pg`) and the typecheck before every commit. A
 
 ## Credit policy defaults (src/config/index.ts)
 
-Combined score = 65% buyer + 35% seller → grades A / B / C / D. The SME's limit = 25% of 12-month ETA turnover; the grade sets advance rate and price.
+Policy version `rules-v0.2`. Combined score = 65% buyer + 35% seller → grades A / B / C / D. The seller score comes from the approved company credit review (ETA history, dilution and activity, I-Score, bank statements; `company-review.ts`).
+Each SME has a facility set only by an approved review: limit ≤ 25% of 12-month ETA turnover (rounded down to EGP 50k), company grade, review date 12 months on. No active facility, an overdue review or a full limit → no new financing.
+Hard stops at review (cannot be approved): written-off account, > 90 days past due, ≥ 3 returned cheques (bureau or statements), < 6 months on ETA, turnover < EGP 5m, company grade D. Buyers' I-Score bands refresh every 90 days; a written-off or 90+-days buyer is blocked.
 Advance rate 90% / 85% / 75% (D declined). Price = cost of funds 24% + risk margin 4% / 6% / 9% a year.
 Discount = advance × annual rate × days / 365. Fee = max(EGP 250, 0.5% of advance). Term: any day from 15 to 120.
 Buyer limits EGP 5m / 2m / 0.5m. Buyer assessed with I-Score + ETA data; seller with ETA, I-Score and bank statements. Late interest 3% a month (subject to counsel).
@@ -85,11 +87,11 @@ These are planning assumptions; the head of credit will own them.
 ## Where things stand and what's next
 
 Done: starter codebase, clickable demo, demo video, design docs (links in `docs/CONTEXT.md`).
+Done 15 Dec 2026, step 5 (credit engine v2): company credit reviews (initial and annual) gathering I-Score and bank statements (CSV analysed: inflows, balances, returned cheques, coverage of ETA turnover; PDFs flagged for the officer), seller score breakdown, hard stops and flags, officer proposes approve/decline with a limit, head of credit decides (maker-checker), facility with limit and review date, daily job for review notices and expiry, facility shown to customers, buyer bureau refresh, collection-route pricing (route 1: +10 points capped at 95%, lower margin, D allowed; D rate and margin discount are placeholders), terms 15–120 days, late interest 3%/month in policy.
 Done 15 Dec 2026, step 4 (onboarding): sign-up by SMS code (account created in Keycloak via the tadfuq-api-admin service account), ETA link with eligibility (≥ 6 months, ≥ EGP 5m) and proposed limit (25% of turnover, rounded down to EGP 50k), payout account + test transfer (LFV- code, < EGP 1, 5 attempts, 7 days; amount stored only hashed/encrypted), KYC documents (PDF/JPG/PNG ≤ 5 MB, type sniffed, commercial register ≤ 3 months, encrypted at rest, every view audited), owners (all shareholders, 100%, ID numbers encrypted), signatory eKYC (3 attempts / 24 h), submit → in_review, team invites and roles.
 Done 15 Dec 2026 (branch build/r0-foundation), build steps 0–3: PostgreSQL store and migrations, Redis (idempotency, locks, rate limits, BullMQ worker), Keycloak realms and token checks, roles and permissions, FRA 140 second step, maker-checker, hash-chained audit, Fineract adapter, CI.
 
 Build plan (one step at a time, tests and a commit at the end of each):
-5. Credit engine v2: turnover limit + grade, I-Score and bank statements, two-person approval, annual review.
 6. Factoring core: both collection routes, 15–120-day terms, agreement + e-signature, payouts and batches (two people), repayments and bank matching, late interest, dilution, default, write-off, recoveries, credit insurance.
 7. Buyer Portal (route 1) and notices of assignment.
 8. Funding lines, concentration limits, Partner Bank Portal.

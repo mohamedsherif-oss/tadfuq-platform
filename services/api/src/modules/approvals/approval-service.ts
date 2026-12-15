@@ -23,9 +23,13 @@ const CHECKER_PERMISSION: Partial<Record<ApprovalKind, Permission>> = {
  */
 export class ApprovalService {
   private readonly executors = new Map<ApprovalKind, Executor>();
+  private readonly onReject = new Map<ApprovalKind, Executor>();
   constructor(private readonly store: Store) {}
 
-  register(kind: ApprovalKind, run: Executor) { this.executors.set(kind, run); }
+  register(kind: ApprovalKind, run: Executor, onReject?: Executor) {
+    this.executors.set(kind, run);
+    if (onReject) this.onReject.set(kind, onReject);
+  }
 
   async propose(kind: ApprovalKind, entity: string, entityId: string, payload: Record<string, unknown>, maker: Principal): Promise<Approval> {
     const open = (await this.store.approvals.pending()).find((a) => a.kind === kind && a.entityId === entityId);
@@ -59,6 +63,8 @@ export class ApprovalService {
         const run = this.executors.get(a.kind);
         if (!run) throw new AppError(500, 'no_executor', `Nothing is registered to carry out ${a.kind}`);
         await run(a, checker);
+      } else {
+        await this.onReject.get(a.kind)?.(a, checker);
       }
       await this.store.approvals.put(a);
       await this.store.audit.append({ actor: checker.subject, action: `approval.${a.status}`, entity: a.entity, entityId: a.entityId,

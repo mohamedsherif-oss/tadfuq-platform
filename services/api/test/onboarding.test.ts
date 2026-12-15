@@ -13,6 +13,7 @@ import { setup, staff, TODAY } from './helpers.js';
 const TAX = '512345678';
 const PDF = Buffer.from('%PDF-1.4\n% demo extract\n').toString('base64');
 const JPG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]).toString('base64');
+const CSV = Buffer.from('Date,Description,Debit,Credit,Balance\n2026-10-15,Collections,,900000.00,1150000.00\n').toString('base64');
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]).toString('base64');
 
 /** A signed-in customer by dev headers; company access comes from Tadfuq's records. */
@@ -118,7 +119,7 @@ describe('the application, step by step', () => {
     expect((await app.inject({ method: 'POST', url: url('/payout-verification/confirm'), headers: OWNER, payload: { amount: wrong } })).json().message).toMatch(/4 attempt/);
     expect((await app.inject({ method: 'POST', url: url('/payout-verification/confirm'), headers: OWNER, payload: { amount } })).json().status).toBe('verified');
     const staffView = (await app.inject({ method: 'GET', url: url('/payout-verification'), headers: staff('c@t', 'credit') })).json();
-    expect(JSON.stringify(staffView)).not.toContain(amount.slice(2));        // staff never see the amount
+    expect(Object.keys(staffView).sort()).toEqual(['attemptsLeft', 'code', 'expiresAt', 'ibanLast4', 'sentAt', 'status']);   // never the amount
 
     // Documents
     const doc = (docType: string, dataBase64: string, contentType: string, issuedOn?: string) =>
@@ -130,6 +131,8 @@ describe('the application, step by step', () => {
     const idDoc = (await doc('signatory_national_id', JPG, 'image/jpeg')).json();
     expect(idDoc.storageKey).toBeUndefined();
     await doc('signatory_national_id', JPG, 'image/jpeg');                       // a replacement supersedes the first
+    expect((await doc('tax_card', CSV, 'text/csv')).json().message).toMatch(/bank statements only/);
+    expect((await doc('bank_statement', CSV, 'text/csv')).statusCode).toBe(201);
     expect((await app.inject({ method: 'GET', url: url('/application'), headers: OWNER })).json().steps.documents).toMatchObject({ done: true, missing: [] });
     const opened = await app.inject({ method: 'GET', url: `/documents/${idDoc.id}/content`, headers: staff('kyc@t', 'credit') });
     expect(opened.headers['content-type']).toBe('image/jpeg');

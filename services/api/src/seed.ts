@@ -21,13 +21,13 @@ export async function seedDemo(deps: Deps): Promise<{ smeId: string }> {
 
   const smeId = deps.store.newId();
   const sme = await deps.store.smes.put({
-    id: smeId, ...DEMO.sme, status: 'active', etaOnboardedOn: addDays(today, -900), iscoreScore: 650, kycStatus: 'verified',
+    id: smeId, ...DEMO.sme, status: 'active', facility: { status: 'active', limitPiastres: 5_000_000 * 100, reviewDueOn: '2027-12-01' }, etaOnboardedOn: addDays(today, -900), iscoreScore: 650, kycStatus: 'verified',
     payoutIban: makeEgyptianIban('0019000500000000263180002'),
     etaCredentials: { clientId: 'demo', clientSecret: 'demo' }, createdAt: new Date().toISOString(),
   });
   for (const b of Object.values(DEMO.buyers)) {
     if (!(await deps.store.counterparties.byTaxNo(b.taxRegistrationNo))) {
-      await deps.store.counterparties.put({ id: deps.store.newId(), ...b, blocked: false, defaultPaymentTermsDays: 60 });
+      await deps.store.counterparties.put({ id: deps.store.newId(), ...b, iscoreCheckedAt: new Date().toISOString(), blocked: false, defaultPaymentTermsDays: 60 });
     }
   }
 

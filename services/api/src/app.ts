@@ -1,5 +1,6 @@
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { z, ZodError } from 'zod';
+import type { CreditBureau } from './adapters/bureau.js';
 import type { UserDirectory } from './adapters/directory.js';
 import type { EtaClient } from './adapters/eta.js';
 import type { ForecastClient } from './adapters/forecast.js';
@@ -17,11 +18,13 @@ import { registerIdempotency } from './infra/idempotency.js';
 import { LockBusyError, rateLimit, withLock, type KeyValue } from './infra/kv.js';
 import { AppError, conflict, notFound, unprocessable } from './lib/errors.js';
 import { isValidEgyptianIban, normalizeIban } from './lib/iban.js';
+import { addDays } from './lib/dates.js';
 import { toEgp } from './lib/money.js';
 import { FieldCipher } from './lib/secrets.js';
 import { ApprovalService } from './modules/approvals/approval-service.js';
 import { OnboardingService, type OwnerInput } from './modules/onboarding/onboarding-service.js';
 import { CashflowService } from './modules/cashflow/cashflow-service.js';
+import { CreditReviewService, reviewView } from './modules/credit/credit-review-service.js';
 import { FactoringService } from './modules/factoring/factoring-service.js';
 import { InvoiceService } from './modules/invoices/invoice-service.js';
 import { SupplierPaymentService } from './modules/payments/supplier-payment-service.js';
@@ -42,6 +45,7 @@ export interface Deps {
   identity: IdentityProvider;
   directory: UserDirectory;
   storage: DocumentStorage;
+  bureau: CreditBureau;
   /** Injected clock so tests and demos can fix "today". */
   today: () => string;
   close: () => Promise<void>;
@@ -51,6 +55,7 @@ const egp = z.number().positive().max(1_000_000_000);
 const mobile = z.string().regex(/^\+20\d{10}$/, 'Egyptian mobile in +20 format');
 const lang = z.enum(['en', 'ar']).default('en');
 const companyRole = z.enum(['owner', 'signatory', 'finance_manager', 'viewer']);
+const collectionRoute = z.enum(['buyer_direct', 'notified', 'undisclosed']).default('undisclosed');
 const b64 = z.string().max(8_000_000);
 const isoDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const API_RATE = { max: 300, windowSec: 60 };
@@ -70,7 +75,7 @@ export function buildApp(deps: Deps): FastifyInstance {
 
   const smes = new SmeService(deps.store);
   const invoices = new InvoiceService(deps.store, deps.eta);
-  const factoring = new FactoringService(deps.store, invoices, deps.registry, deps.loanCore, deps.payments, credit, LINE);
+  const factoring = new FactoringService(deps.store, invoices, deps.registry, deps.loanCore, deps.payments, credit, LINE, deps.bureau);
   const supplierPayments = new SupplierPaymentService(deps.store, deps.payments, deps.screening, deps.registry, deps.loanCore, credit, deps.config.payments, LINE);
   const cashflow = new CashflowService(deps.store, deps.forecast);
   const stepUp = new StepUpService(deps.kv, deps.store, deps.sms, deps.identity);
@@ -79,6 +84,10 @@ export function buildApp(deps: Deps): FastifyInstance {
     store: deps.store, kv: deps.kv, eta: deps.eta, invoices, directory: deps.directory, identity: deps.identity,
     payments: deps.payments, sms: deps.sms, storage: deps.storage, cipher: new FieldCipher(deps.config.fieldKey),
     policy: deps.config.onboarding, today: deps.today,
+  });
+  const reviews = new CreditReviewService({
+    store: deps.store, kv: deps.kv, bureau: deps.bureau, storage: deps.storage, approvals, credit, onboarding: deps.config.onboarding,
+    today: deps.today, notify: (smeId, en, ar) => onboarding.notifyCompany(smeId, en, ar),
   });
 
   // Two-person change of an SME's payout account (fraud-sensitive).
@@ -203,8 +212,8 @@ export function buildApp(deps: Deps): FastifyInstance {
   app.post('/smes/:smeId/documents', async (req, reply) => {
     const sme = await smeFor(req, 'onboarding.edit');
     const body = z.object({
-      docType: z.enum(['commercial_register', 'tax_card', 'signatory_national_id', 'bank_letter', 'other']),
-      fileName: z.string().min(1).max(200), contentType: z.enum(['application/pdf', 'image/jpeg', 'image/png']),
+      docType: z.enum(['commercial_register', 'tax_card', 'signatory_national_id', 'bank_letter', 'bank_statement', 'other']),
+      fileName: z.string().min(1).max(200), contentType: z.enum(['application/pdf', 'image/jpeg', 'image/png', 'text/csv']),
       dataBase64: b64, issuedOn: isoDay.optional(),
     }).parse(req.body);
     const { storageKey: _k, ...doc } = await onboarding.uploadDocument(sme, principalOf(req), body);
@@ -259,6 +268,51 @@ export function buildApp(deps: Deps): FastifyInstance {
     const sme = await smeFor(req, 'payout_verification.restart');
     await onboarding.startPayoutVerification(sme, actor(req));
     return onboarding.payoutStatus(sme.id);
+  });
+
+  // --- Company credit reviews (step 5) ------------------------------------------------------------------
+  app.post('/smes/:smeId/credit-reviews', async (req, reply) => {
+    const p = authorize(req, 'credit.propose');
+    const { kind } = z.object({ kind: z.enum(['initial', 'annual', 'ad_hoc']).optional() }).parse(req.body ?? {});
+    return reply.status(201).send(reviewView(await reviews.start(await smes.get(smeParam(req)), p, kind)));
+  });
+
+  app.get('/smes/:smeId/credit-reviews', async (req) => {
+    authorize(req, 'credit.read');
+    return (await deps.store.creditReviews.bySme(smeParam(req))).map(reviewView);
+  });
+
+  app.get('/credit-reviews/:id', async (req) => {
+    authorize(req, 'credit.read');
+    return reviewView(await reviews.get((req.params as { id: string }).id));
+  });
+
+  app.post('/credit-reviews/:id/propose', async (req) => {
+    const p = authorize(req, 'credit.propose');
+    const body = z.object({ decision: z.enum(['approve', 'decline']), limit: egp.optional(), note: z.string().min(5).max(2000) }).parse(req.body);
+    const { review, approval } = await reviews.propose((req.params as { id: string }).id, p,
+      { decision: body.decision, limitPiastres: body.limit === undefined ? undefined : Math.round(body.limit * 100), note: body.note });
+    return { review: reviewView(review), approvalId: approval.id };
+  });
+
+  app.get('/credit/reviews-due', async (req) => {
+    authorize(req, 'credit.read');
+    const horizon = addDays(deps.today(), credit.review.noticeDays);
+    return (await deps.store.smes.byStatus('active'))
+      .filter((s) => s.facility && (s.facility.status === 'expired' || (s.facility.reviewDueOn !== undefined && s.facility.reviewDueOn <= horizon)))
+      .map((s) => ({ smeId: s.id, legalName: s.legalName, facilityStatus: s.facility!.status, reviewDueOn: s.facility!.reviewDueOn }))
+      .sort((a, b) => (a.reviewDueOn ?? '').localeCompare(b.reviewDueOn ?? ''));
+  });
+
+  /** The customer's view of its facility: limit, what is used, what is left. */
+  app.get('/smes/:smeId/facility', async (req) => {
+    const sme = await smeFor(req, 'company.read');
+    const f = sme.facility;
+    const used = await factoring.smeOutstanding(sme.id);
+    return {
+      status: f?.status ?? 'none', limit: f?.limitPiastres === undefined ? undefined : toEgp(f.limitPiastres), used: toEgp(used),
+      available: f?.limitPiastres === undefined ? undefined : toEgp(Math.max(0, f.limitPiastres - used)), grade: f?.sellerGrade, reviewDueOn: f?.reviewDueOn,
+    };
   });
 
   // --- Team: the owner invites users and sets their role ------------------------------------------
@@ -361,14 +415,14 @@ export function buildApp(deps: Deps): FastifyInstance {
   // --- Credit & factoring ---------------------------------------------------------------
   app.post('/smes/:smeId/factoring/quote', async (req) => {
     const sme = await smeFor(req, 'financing.quote');
-    const { invoiceIds } = z.object({ invoiceIds: z.array(z.string()).min(1).max(50) }).parse(req.body);
-    return (await factoring.assess(sme, invoiceIds, deps.today(), actor(req))).map(viewAssessment);
+    const { invoiceIds, route } = z.object({ invoiceIds: z.array(z.string()).min(1).max(50), route: collectionRoute }).parse(req.body);
+    return (await factoring.assess(sme, invoiceIds, deps.today(), actor(req), route)).map(viewAssessment);
   });
 
   app.post('/smes/:smeId/factoring/offers', async (req, reply) => {
     const sme = await smeFor(req, 'financing.quote');
-    const { invoiceIds } = z.object({ invoiceIds: z.array(z.string()).min(1).max(50) }).parse(req.body);
-    const r = await factoring.createOffer(sme, invoiceIds, deps.today(), actor(req));
+    const { invoiceIds, route } = z.object({ invoiceIds: z.array(z.string()).min(1).max(50), route: collectionRoute }).parse(req.body);
+    const r = await factoring.createOffer(sme, invoiceIds, deps.today(), actor(req), route);
     return reply.status(r.request ? 201 : 422).send({
       offer: r.request && viewRequest(r.request), declined: r.declined, assessments: r.assessments.map(viewAssessment),
     });

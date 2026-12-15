@@ -51,9 +51,28 @@ export async function sendPayoutVerifications(deps: Deps) {
   return svc.sendPendingVerifications();
 }
 
+/** Annual reviews: notice before the date, pause the facility after it. */
+export async function checkReviewsDue(deps: Deps) {
+  const { ApprovalService } = await import('../modules/approvals/approval-service.js');
+  const { CreditReviewService } = await import('../modules/credit/credit-review-service.js');
+  const { OnboardingService } = await import('../modules/onboarding/onboarding-service.js');
+  const { FieldCipher } = await import('../lib/secrets.js');
+  const onboarding = new OnboardingService({
+    store: deps.store, kv: deps.kv, eta: deps.eta, invoices: new InvoiceService(deps.store, deps.eta), directory: deps.directory,
+    identity: deps.identity, payments: deps.payments, sms: deps.sms, storage: deps.storage, cipher: new FieldCipher(deps.config.fieldKey),
+    policy: deps.config.onboarding, today: deps.today,
+  });
+  const svc = new CreditReviewService({
+    store: deps.store, kv: deps.kv, bureau: deps.bureau, storage: deps.storage, approvals: new ApprovalService(deps.store),
+    credit: deps.config.credit, onboarding: deps.config.onboarding, today: deps.today, notify: (id, en, ar) => onboarding.notifyCompany(id, en, ar),
+  });
+  return svc.checkReviewsDue();
+}
+
 export const JOBS = {
   'offers.expire': { every: '*/15 * * * *', run: (d: Deps) => expireOffers(d) },
   'eta.sync-all': { every: '30 1 * * *', run: (d: Deps) => syncAllEta(d) },
+  'credit.reviews-due': { every: '5 7 * * *', run: (d: Deps) => checkReviewsDue(d) },                          // 07:05 Cairo
   'payout-verifications.send': { every: '*/30 8-17 * * 0-4', run: (d: Deps) => sendPayoutVerifications(d) },   // Cairo banking hours, Sun–Thu   // 01:30 Cairo, after the ETA's daily cut
 } as const;
 export type JobName = keyof typeof JOBS;

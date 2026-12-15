@@ -1,3 +1,4 @@
+import { MockBureau } from './adapters/bureau.js';
 import { KeycloakDirectory, MockDirectory, type UserDirectory } from './adapters/directory.js';
 import { HttpEtaClient, MockEtaClient } from './adapters/eta.js';
 import { HttpForecastClient } from './adapters/forecast.js';
@@ -41,6 +42,7 @@ export async function createDeps(config: AppConfig = loadConfig(), env: NodeJS.P
     sms: smsFrom(env, config),
     identity: new MockIdentityProvider(),
     directory: directoryFrom(env, config),
+    bureau: new MockBureau(),          // I-Score adapter arrives with the membership contract
     storage: new EncryptedStorage(config.documentDir ? new LocalDiskStorage(config.documentDir) : new MemoryStorage(), new FieldCipher(config.fieldKey)),
     today: () => isoDate(new Date()),
     close: async () => { await store.close(); await kv.close(); },

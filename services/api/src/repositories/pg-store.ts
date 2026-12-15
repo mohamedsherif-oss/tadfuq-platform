@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import type {
-  Approval, AuditEntry, CompanyUser, Counterparty, CreditAssessment, FactoringRequest, Id, IdentityCheck, Invoice,
+  Approval, AuditEntry, BureauReport, CompanyUser, Counterparty, CreditAssessment, CreditReview, FactoringRequest, Id, IdentityCheck, Invoice,
   PayoutVerification, SignInEvent, Sme, SmeDocument, SmeOwner, SmeSupplier, SupplierPayment,
 } from '../domain/types.js';
 import type { FieldCipher } from '../lib/secrets.js';
@@ -64,6 +64,11 @@ export class PgStore implements Store {
     },
     submittedAt: r.submitted_at ? iso(r.submitted_at) : undefined, decisionNote: opt(r.decision_note),
     payoutBank: opt(r.payout_bank), payoutAccountHolder: opt(r.payout_account_holder),
+    facility: r.facility_status === 'none' ? undefined : {
+      status: r.facility_status, limitPiastres: opt(r.credit_limit_piastres), sellerScore: opt(r.seller_score),
+      sellerGrade: opt(r.seller_grade), approvedAt: r.facility_approved_at ? iso(r.facility_approved_at) : undefined,
+      reviewDueOn: opt(r.facility_review_due_on), reviewId: opt(r.facility_review_id),
+    },
     createdAt: iso(r.created_at),
   });
   smes = {
@@ -76,17 +81,22 @@ export class PgStore implements Store {
       await this.q(`INSERT INTO smes (id, legal_name, tax_registration_no, commercial_registry_no, eta_onboarded_on,
           iscore_score, kyc_status, payout_iban, eta_credentials_enc, created_at, status, sector, registered_address,
           eta_turnover_12m_piastres, eta_months_history, eta_invoice_count_12m, proposed_limit_piastres, submitted_at,
-          decision_note, payout_bank, payout_account_holder)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
+          decision_note, payout_bank, payout_account_holder, facility_status, credit_limit_piastres, seller_score, seller_grade,
+          facility_approved_at, facility_review_due_on, facility_review_id)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28)
         ON CONFLICT (id) DO UPDATE SET legal_name=$2, tax_registration_no=$3, commercial_registry_no=$4, eta_onboarded_on=$5,
           iscore_score=$6, kyc_status=$7, payout_iban=$8, eta_credentials_enc=$9, status=$11, sector=$12, registered_address=$13,
           eta_turnover_12m_piastres=$14, eta_months_history=$15, eta_invoice_count_12m=$16, proposed_limit_piastres=$17,
-          submitted_at=$18, decision_note=$19, payout_bank=$20, payout_account_holder=$21`,
+          submitted_at=$18, decision_note=$19, payout_bank=$20, payout_account_holder=$21, facility_status=$22,
+          credit_limit_piastres=$23, seller_score=$24, seller_grade=$25, facility_approved_at=$26, facility_review_due_on=$27,
+          facility_review_id=$28`,
       [s.id, s.legalName, s.taxRegistrationNo, s.commercialRegistryNo ?? null, s.etaOnboardedOn ?? null, s.iscoreScore ?? null,
         s.kycStatus, s.payoutIban ?? null, s.etaCredentials ? this.cipher.encrypt(JSON.stringify(s.etaCredentials)) : null, s.createdAt,
         s.status, s.sector ?? null, s.registeredAddress ?? null, e?.turnover12mPiastres ?? null, e?.monthsHistory ?? null,
         e?.invoiceCount12m ?? null, e?.proposedLimitPiastres ?? null, s.submittedAt ?? null, s.decisionNote ?? null,
-        s.payoutBank ?? null, s.payoutAccountHolder ?? null]);
+        s.payoutBank ?? null, s.payoutAccountHolder ?? null, s.facility?.status ?? 'none', s.facility?.limitPiastres ?? null,
+        s.facility?.sellerScore ?? null, s.facility?.sellerGrade ?? null, s.facility?.approvedAt ?? null,
+        s.facility?.reviewDueOn ?? null, s.facility?.reviewId ?? null]);
       return s;
     },
   };
@@ -199,6 +209,7 @@ export class PgStore implements Store {
   // --- Counterparties --------------------------------------------------------------
   private toCp = (r: Row): Counterparty => ({
     id: r.id, taxRegistrationNo: r.tax_registration_no, legalName: r.legal_name, iscoreBand: opt(r.iscore_band),
+    iscoreCheckedAt: r.iscore_checked_at ? iso(r.iscore_checked_at) : undefined, buyerPortalStatus: r.buyer_portal_status,
     blocked: r.blocked, defaultPaymentTermsDays: r.default_payment_terms_days,
   });
   counterparties = {
@@ -206,10 +217,13 @@ export class PgStore implements Store {
     byTaxNo: async (t: string) => { const [r] = await this.q('SELECT * FROM counterparties WHERE tax_registration_no = $1', [t]); return r && this.toCp(r); },
     all: async () => (await this.q('SELECT * FROM counterparties ORDER BY legal_name')).map(this.toCp),
     put: async (c: Counterparty) => {
-      await this.q(`INSERT INTO counterparties (id, tax_registration_no, legal_name, iscore_band, blocked, default_payment_terms_days)
-        VALUES ($1,$2,$3,$4,$5,$6)
-        ON CONFLICT (id) DO UPDATE SET tax_registration_no=$2, legal_name=$3, iscore_band=$4, blocked=$5, default_payment_terms_days=$6`,
-      [c.id, c.taxRegistrationNo, c.legalName, c.iscoreBand ?? null, c.blocked, c.defaultPaymentTermsDays]);
+      await this.q(`INSERT INTO counterparties (id, tax_registration_no, legal_name, iscore_band, blocked, default_payment_terms_days,
+          iscore_checked_at, buyer_portal_status)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+        ON CONFLICT (id) DO UPDATE SET tax_registration_no=$2, legal_name=$3, iscore_band=$4, blocked=$5, default_payment_terms_days=$6,
+          iscore_checked_at=$7, buyer_portal_status=$8`,
+      [c.id, c.taxRegistrationNo, c.legalName, c.iscoreBand ?? null, c.blocked, c.defaultPaymentTermsDays,
+        c.iscoreCheckedAt ?? null, c.buyerPortalStatus ?? 'not_registered']);
       return c;
     },
   };
@@ -365,6 +379,44 @@ export class PgStore implements Store {
       [a.id, a.kind, a.entity, a.entityId, JSON.stringify(a.payload), a.status, a.makerId, a.makerAt,
         a.checkerId ?? null, a.checkerAt ?? null, a.reason ?? null]);
       return a;
+    },
+  };
+
+  // --- Credit reviews and bureau reports ------------------------------------------------------------
+  private toReview = (r: Row): CreditReview => ({
+    id: r.id, smeId: r.sme_id, kind: r.kind, status: r.status, policyVersion: r.policy_version, inputs: r.inputs,
+    sellerScore: r.seller_score, sellerGrade: r.seller_grade, scoreBreakdown: r.score_breakdown, ruleLimitPiastres: r.rule_limit_piastres,
+    hardStops: r.hard_stops, flags: r.flags, recommendation: r.recommendation, decision: opt(r.decision),
+    proposedLimitPiastres: opt(r.proposed_limit_piastres), officerNote: opt(r.officer_note), approvalId: opt(r.approval_id),
+    createdBy: r.created_by, createdAt: iso(r.created_at), decidedAt: r.decided_at ? iso(r.decided_at) : undefined,
+  });
+  creditReviews = {
+    get: async (id: Id) => { const [r] = await this.q('SELECT * FROM credit_reviews WHERE id = $1', [id]); return r && this.toReview(r); },
+    bySme: async (smeId: Id) => (await this.q('SELECT * FROM credit_reviews WHERE sme_id = $1 ORDER BY created_at DESC', [smeId])).map(this.toReview),
+    all: async () => (await this.q('SELECT * FROM credit_reviews ORDER BY created_at')).map(this.toReview),
+    put: async (c: CreditReview) => {
+      await this.q(`INSERT INTO credit_reviews (id, sme_id, kind, status, policy_version, inputs, seller_score, seller_grade, score_breakdown,
+          rule_limit_piastres, hard_stops, flags, recommendation, decision, proposed_limit_piastres, officer_note, approval_id,
+          created_by, created_at, decided_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
+        ON CONFLICT (id) DO UPDATE SET status=$4, decision=$14, proposed_limit_piastres=$15, officer_note=$16, approval_id=$17, decided_at=$20`,
+      [c.id, c.smeId, c.kind, c.status, c.policyVersion, JSON.stringify(c.inputs), c.sellerScore, c.sellerGrade, JSON.stringify(c.scoreBreakdown),
+        c.ruleLimitPiastres, JSON.stringify(c.hardStops), JSON.stringify(c.flags), c.recommendation, c.decision ?? null,
+        c.proposedLimitPiastres ?? null, c.officerNote ?? null, c.approvalId ?? null, c.createdBy, c.createdAt, c.decidedAt ?? null]);
+      return c;
+    },
+  };
+  bureauReports = {
+    put: async (b: BureauReport) => {
+      await this.q(`INSERT INTO bureau_reports (id, subject_type, subject_id, tax_no, provider, provider_ref, score, band, summary, pulled_by, pulled_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+      [b.id, b.subjectType, b.subjectId, b.taxNo, b.provider, b.providerRef, b.score ?? null, b.band ?? null, JSON.stringify(b.summary), b.pulledBy, b.pulledAt]);
+      return b;
+    },
+    latest: async (t: BureauReport['subjectType'], id: Id): Promise<BureauReport | undefined> => {
+      const [r] = await this.q('SELECT * FROM bureau_reports WHERE subject_type = $1 AND subject_id = $2 ORDER BY pulled_at DESC LIMIT 1', [t, id]);
+      return r && { id: r.id, subjectType: r.subject_type, subjectId: r.subject_id, taxNo: r.tax_no, provider: r.provider, providerRef: r.provider_ref,
+        score: opt(r.score), band: opt(r.band), summary: r.summary, pulledBy: r.pulled_by, pulledAt: iso(r.pulled_at) };
     },
   };
 

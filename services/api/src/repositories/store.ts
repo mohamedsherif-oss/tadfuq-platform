@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type {
-  Approval, AuditEntry, CompanyUser, Counterparty, CreditAssessment, FactoringRequest, Id, IdentityCheck, Invoice,
+  Approval, AuditEntry, BureauReport, CompanyUser, Counterparty, CreditAssessment, CreditReview, FactoringRequest, Id, IdentityCheck, Invoice,
   PayoutVerification, SignInEvent, Sme, SmeDocument, SmeOwner, SmeSupplier, SupplierPayment,
 } from '../domain/types.js';
 
@@ -42,6 +42,8 @@ export interface Store {
   suppliers: Table<SmeSupplier> & { bySme(smeId: Id): Promise<SmeSupplier[]> };
   supplierPayments: Table<SupplierPayment> & { bySme(smeId: Id): Promise<SupplierPayment[]> };
   approvals: Table<Approval> & { pending(): Promise<Approval[]> };
+  creditReviews: Table<CreditReview> & { bySme(smeId: Id): Promise<CreditReview[]> };
+  bureauReports: { put(r: BureauReport): Promise<BureauReport>; latest(subjectType: BureauReport['subjectType'], subjectId: Id): Promise<BureauReport | undefined> };
   signIns: { append(e: Omit<SignInEvent, 'id' | 'at'>): Promise<void>; bySubject(subject: string, limit?: number): Promise<SignInEvent[]> };
   audit: {
     append(entry: Omit<AuditEntry, 'at' | 'hash' | 'prevHash'>): Promise<void>;
@@ -130,6 +132,15 @@ export function createInMemoryStore(): Store {
     suppliers: new MemBySme<SmeSupplier>(),
     supplierPayments: new MemBySme<SupplierPayment>(),
     approvals: new MemApprovals(),
+    creditReviews: new MemNewestFirst<CreditReview>(),
+    bureauReports: (() => {
+      const rows: BureauReport[] = [];
+      return {
+        put: async (r: BureauReport) => { rows.push(structuredClone(r)); return r; },
+        latest: async (t: BureauReport['subjectType'], id: Id) =>
+          structuredClone(rows.filter((r) => r.subjectType === t && r.subjectId === id).sort((a, b) => b.pulledAt.localeCompare(a.pulledAt))[0]),
+      };
+    })(),
     signIns: {
       append: async (e) => { signIns.push({ ...e, id: signIns.length + 1, at: new Date().toISOString() }); },
       bySubject: async (subject, limit = 50) => signIns.filter((s) => s.subject === subject).slice(-limit).reverse(),

@@ -1,8 +1,9 @@
+import type { CreditBureau } from '../../adapters/bureau.js';
 import type { FactoringRegistry } from '../../adapters/fra-registry.js';
 import type { LoanCore } from '../../adapters/loan-core.js';
 import type { PaymentProvider } from '../../adapters/payments.js';
 import type { CreditPolicy } from '../../config/index.js';
-import type { CreditAssessment, FactoringRequest, Invoice, Sme } from '../../domain/types.js';
+import type { CollectionRoute, Counterparty, CreditAssessment, FactoringRequest, Invoice, Sme } from '../../domain/types.js';
 import { conflict, notFound, unprocessable } from '../../lib/errors.js';
 import type { Store } from '../../repositories/store.js';
 import { assessInvoice } from '../credit/scoring.js';
@@ -30,7 +31,36 @@ export class FactoringService {
     private readonly payments: PaymentProvider,
     private readonly policy: CreditPolicy,
     private readonly creditLineId: string,
+    private readonly bureau?: CreditBureau,
   ) {}
+
+  /** Advances outstanding for an SME, counted against its facility limit. */
+  async smeOutstanding(smeId: string): Promise<number> {
+    return (await this.store.factoring.bySme(smeId))
+      .filter((r) => r.kind === 'factoring' && ACTIVE.includes(r.status))
+      .reduce((a, r) => a + r.advancePiastres, 0);
+  }
+
+  /** Refreshes a buyer's I-Score band when it is missing or older than the policy allows. */
+  async refreshBuyerBureau(buyer: Counterparty, actor: string): Promise<Counterparty> {
+    if (!this.bureau) return buyer;
+    const maxAgeMs = this.policy.review.bureauMaxAgeDays * 86_400_000;
+    if (buyer.iscoreCheckedAt && Date.now() - Date.parse(buyer.iscoreCheckedAt) < maxAgeMs) return buyer;
+    const r = await this.bureau.companyReport({ taxNo: buyer.taxRegistrationNo, legalName: buyer.legalName });
+    const pulledAt = new Date().toISOString();
+    await this.store.bureauReports.put({
+      id: this.store.newId(), subjectType: 'buyer', subjectId: buyer.id, taxNo: buyer.taxRegistrationNo, provider: r.provider,
+      providerRef: r.providerRef, score: r.score, band: r.band, summary: r.summary, pulledBy: actor, pulledAt,
+    });
+    buyer.iscoreBand = r.found ? r.band : undefined;
+    buyer.iscoreCheckedAt = pulledAt;
+    // A written-off or 90+ days late buyer is blocked until credit reviews it.
+    if (r.summary.writtenOff || r.summary.worstDaysPastDue > this.policy.review.maxWorstDaysPastDue) buyer.blocked = true;
+    await this.store.counterparties.put(buyer);
+    await this.store.audit.append({ actor, action: 'buyer.bureau_refreshed', entity: 'counterparty', entityId: buyer.id,
+      details: { providerRef: r.providerRef, band: r.band, blocked: buyer.blocked } });
+    return buyer;
+  }
 
   /** Exposure on a buyer = advances outstanding on that buyer's invoices. */
   async buyerExposure(counterpartyId: string): Promise<number> {
@@ -45,14 +75,16 @@ export class FactoringService {
     return total;
   }
 
-  async assess(sme: Sme, invoiceIds: string[], today: string, actor: string): Promise<CreditAssessment[]> {
+  async assess(sme: Sme, invoiceIds: string[], today: string, actor: string, route: CollectionRoute = 'undisclosed'): Promise<CreditAssessment[]> {
     const smeInvoices = await this.store.invoices.bySme(sme.id);
+    const outstanding = await this.smeOutstanding(sme.id);
+    let acceptedInThisOffer = 0;
     const adjustments = smeInvoices.filter((i) => i.docType !== 'I');
     const out: CreditAssessment[] = [];
     for (const invoiceId of invoiceIds) {
       const invoice = smeInvoices.find((i) => i.id === invoiceId);
       if (!invoice) throw notFound(`Invoice ${invoiceId}`);
-      const buyer = (await this.store.counterparties.get(invoice.counterpartyId))!;
+      const buyer = await this.refreshBuyerBureau((await this.store.counterparties.get(invoice.counterpartyId))!, actor);
       const registry = await this.registry.check(invoice.etaUuid);
       const r = assessInvoice({
         invoice, adjustments, sme, smeInvoices, buyer,
@@ -60,7 +92,10 @@ export class FactoringService {
         buyerExposurePiastres: await this.buyerExposure(buyer.id),
         alreadyFinanced: registry.alreadyFinanced,
         today, policy: this.policy,
+        smeOutstandingPiastres: outstanding + acceptedInThisOffer,
+        route,
       });
+      if (r.eligible) acceptedInThisOffer += r.advancePiastres;
       const assessment: CreditAssessment = {
         id: this.store.newId(), invoiceId, engineVersion: this.policy.engineVersion,
         eligible: r.eligible, reasons: r.reasons, notes: r.notes,
@@ -71,15 +106,15 @@ export class FactoringService {
         tenorDays: r.tenorDays, inputs: r.inputs, createdAt: new Date().toISOString(),
       };
       await this.store.assessments.put(assessment);
-      await this.store.audit.append({ actor, action: 'credit.assessed', entity: 'invoice', entityId: invoiceId, details: { eligible: r.eligible, grade: r.grade, reasons: r.reasons } });
+      await this.store.audit.append({ actor, action: 'credit.assessed', entity: 'invoice', entityId: invoiceId, details: { eligible: r.eligible, grade: r.grade, route, reasons: r.reasons } });
       out.push(assessment);
     }
     return out;
   }
 
-  async createOffer(sme: Sme, invoiceIds: string[], today: string, actor: string): Promise<OfferResult> {
+  async createOffer(sme: Sme, invoiceIds: string[], today: string, actor: string, route: CollectionRoute = 'undisclosed'): Promise<OfferResult> {
     if (!invoiceIds.length) throw unprocessable('Select at least one invoice');
-    const assessments = await this.assess(sme, invoiceIds, today, actor);
+    const assessments = await this.assess(sme, invoiceIds, today, actor, route);
     const ok = assessments.filter((a) => a.eligible);
     const declined = assessments.filter((a) => !a.eligible).map((a) => ({ invoiceId: a.invoiceId, reasons: a.reasons }));
     if (!ok.length) return { assessments, declined };
@@ -91,7 +126,7 @@ export class FactoringService {
       discountPiastres: sum(ok.map((a) => a.discountPiastres)),
       feePiastres: sum(ok.map((a) => a.feePiastres)),
       offerExpiresAt: new Date(Date.now() + this.policy.offerValidityHours * 3_600_000).toISOString(),
-      registryFreezeRefs: [], collectionRoute: 'undisclosed', createdAt: new Date().toISOString(),
+      registryFreezeRefs: [], collectionRoute: route, createdAt: new Date().toISOString(),
     };
     await this.store.factoring.put(request);
     await this.store.audit.append({ actor, action: 'factoring.offered', entity: 'factoring_request', entityId: request.id, details: { advance: request.advancePiastres } });

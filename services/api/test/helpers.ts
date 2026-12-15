@@ -8,6 +8,7 @@ import { MockLoanCore } from '../src/adapters/loan-core.js';
 import { MockPaymentProvider, MockScreeningProvider } from '../src/adapters/payments.js';
 import { MockSms } from '../src/adapters/sms.js';
 import { MockDirectory } from '../src/adapters/directory.js';
+import { MockBureau } from '../src/adapters/bureau.js';
 import { EncryptedStorage, MemoryStorage } from '../src/adapters/storage.js';
 import { buildApp, type Deps } from '../src/app.js';
 import { loadConfig } from '../src/config/index.js';
@@ -80,6 +81,7 @@ export async function setup(opts: { seed?: boolean } = {}) {
     sms: new MockSms(),
     identity: new MockIdentityProvider(),
     directory: new MockDirectory(),
+    bureau: new MockBureau(),
     storage: new EncryptedStorage(new MemoryStorage(), new FieldCipher(DEV_ONLY_KEY)),
     today: () => TODAY,
     close: async () => { await store.close(); await kv.close(); },

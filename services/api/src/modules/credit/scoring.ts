@@ -12,7 +12,7 @@
 import type { CreditPolicy, Grade } from '../../config/index.js';
 import { daysBetween, monthsBetween } from '../../lib/dates.js';
 import { applyBps, discountFor } from '../../lib/money.js';
-import type { Counterparty, Invoice, PaymentRecord, Sme } from '../../domain/types.js';
+import type { CollectionRoute, Counterparty, Invoice, PaymentRecord, Sme } from '../../domain/types.js';
 
 const BUREAU_POINTS: Record<NonNullable<Counterparty['iscoreBand']>, number> = { A: 15, B: 12, C: 8, D: 4, E: 0 };
 
@@ -98,6 +98,10 @@ export interface AssessmentInput {
   alreadyFinanced: boolean;          // from the FRA registry
   today: string;
   policy: CreditPolicy;
+  /** Advances outstanding for this SME (against its facility limit). */
+  smeOutstandingPiastres?: number;
+  /** How the invoice will be collected; defaults to undisclosed. */
+  route?: CollectionRoute;
 }
 
 export interface AssessmentResult {
@@ -130,6 +134,11 @@ export function assessInvoice(x: AssessmentInput): AssessmentResult {
   if (invoice.paidAt) reasons.push('Invoice is already paid');
   if (x.alreadyFinanced) reasons.push('FRA registry shows this invoice is already financed');
   if (x.sme.kycStatus !== 'verified') reasons.push('SME identity checks are not complete');
+  const f = x.sme.facility;
+  if (!f || f.status !== 'active') reasons.push(f?.status === 'expired' ? 'The annual credit review is overdue: financing is paused until it is done' : 'The SME has no active financing facility');
+  else if (f.reviewDueOn && f.reviewDueOn < today) reasons.push('The annual credit review is overdue: financing is paused until it is done');
+  const route: CollectionRoute = x.route ?? 'undisclosed';
+  if (route === 'buyer_direct' && x.buyer.buyerPortalStatus !== 'registered') reasons.push('The buyer is not registered on the Buyer Portal, so it cannot pay Tadfuq directly');
   if (x.buyer.blocked) reasons.push('Buyer is on the blocked list');
   if (net < policy.minTicketPiastres) reasons.push('Net amount is below the minimum ticket');
   if (tenorDays < policy.minTenorDays) reasons.push(`Due in ${tenorDays} days: below the ${policy.minTenorDays}-day minimum`);
@@ -143,16 +152,28 @@ export function assessInvoice(x: AssessmentInput): AssessmentResult {
   if (seller.monthsOnEta < policy.minSellerMonthsOnEta) {
     reasons.push(`SME has ${seller.monthsOnEta} months on ETA: ${policy.minSellerMonthsOnEta} required`);
   }
+  // The seller score from the approved company review (I-Score, bank statements) takes precedence.
+  const sellerScore = f?.sellerScore ?? seller.score;
 
-  const combined = Math.round(0.65 * buyer.score + 0.35 * seller.score);
+  const combined = Math.round(0.65 * buyer.score + 0.35 * sellerScore);
   const grade = gradeFor(combined);
-  if (grade === 'D') reasons.push(`Combined risk score ${combined} is below the financing threshold`);
+  const bd = policy.buyerDirect;
+  if (grade === 'D' && route !== 'buyer_direct') reasons.push(`Combined risk score ${combined} is below the financing threshold`);
 
-  const advanceRateBps = policy.advanceRateBps[grade];
-  const annualRateBps = policy.costOfFundsBps + policy.riskMarginBps[grade];
+  // Route 1 (buyer pays Tadfuq directly): higher advance, lower margin, grade D allowed.
+  const baseAdvance = policy.advanceRateBps[grade];
+  const advanceRateBps = route !== 'buyer_direct' ? baseAdvance
+    : grade === 'D' ? bd.gradeDAdvanceBps : Math.min(bd.maxAdvanceBps, baseAdvance + bd.advanceUpliftBps);
+  const margin = route !== 'buyer_direct' ? policy.riskMarginBps[grade]
+    : grade === 'D' ? bd.gradeDMarginBps : Math.max(0, policy.riskMarginBps[grade] - bd.marginDiscountBps);
+  const annualRateBps = policy.costOfFundsBps + margin;
   const advance = applyBps(net, advanceRateBps);
-  if (grade !== 'D' && x.buyerExposurePiastres + advance > policy.buyerLimitPiastres[grade]) {
+  const buyerLimit = grade === 'D' ? policy.buyerLimitPiastres.C : policy.buyerLimitPiastres[grade];
+  if ((grade !== 'D' || route === 'buyer_direct') && x.buyerExposurePiastres + advance > buyerLimit) {
     reasons.push('Financing this invoice would exceed the buyer limit');
+  }
+  if (f?.limitPiastres !== undefined && (x.smeOutstandingPiastres ?? 0) + advance > f.limitPiastres) {
+    reasons.push(`Financing this invoice would exceed the SME's credit limit of EGP ${(f.limitPiastres / 100).toLocaleString('en')}`);
   }
 
   const eligible = reasons.length === 0;
@@ -166,7 +187,7 @@ export function assessInvoice(x: AssessmentInput): AssessmentResult {
     netAmountPiastres: net,
     tenorDays,
     buyerScore: buyer.score,
-    sellerScore: seller.score,
+    sellerScore,
     grade,
     advanceRateBps,
     annualRateBps,
@@ -177,7 +198,10 @@ export function assessInvoice(x: AssessmentInput): AssessmentResult {
       engineVersion: policy.engineVersion,
       combinedScore: combined,
       buyer: { samples: buyer.samples, onTimeRatio: buyer.onTimeRatio, avgDaysLate: buyer.avgDaysLate, iscoreBand: x.buyer.iscoreBand },
-      seller: { monthsOnEta: seller.monthsOnEta, creditNoteRatio: seller.creditNoteRatio, activeMonths: seller.activeMonths, iscoreScore: x.sme.iscoreScore },
+      seller: { monthsOnEta: seller.monthsOnEta, creditNoteRatio: seller.creditNoteRatio, activeMonths: seller.activeMonths, iscoreScore: x.sme.iscoreScore,
+        fromReview: f?.reviewId, score: sellerScore },
+      route,
+      facility: f && { limitPiastres: f.limitPiastres, reviewDueOn: f.reviewDueOn, outstandingPiastres: x.smeOutstandingPiastres ?? 0 },
       buyerExposurePiastres: x.buyerExposurePiastres,
       ageDays,
     },
@@ -211,6 +235,9 @@ export function assessSupplierFinance(x: SupplierFinanceInput) {
   if (payable.paidAt) reasons.push('Supplier invoice is already paid');
   if (x.alreadyFinanced) reasons.push('FRA registry shows this invoice is already financed');
   if (x.sme.kycStatus !== 'verified') reasons.push('SME identity checks are not complete');
+  const f = x.sme.facility;
+  if (!f || f.status !== 'active') reasons.push(f?.status === 'expired' ? 'The annual credit review is overdue: financing is paused until it is done' : 'The SME has no active financing facility');
+  else if (f.reviewDueOn && f.reviewDueOn < today) reasons.push('The annual credit review is overdue: financing is paused until it is done');
   if (x.amountPiastres > payable.totalPiastres) reasons.push('Amount is larger than the supplier invoice');
   if (tenorDays < policy.minTenorDays || tenorDays > policy.maxTenorDays) {
     reasons.push(`Repayment in ${tenorDays} days is outside ${policy.minTenorDays}–${policy.maxTenorDays} days`);

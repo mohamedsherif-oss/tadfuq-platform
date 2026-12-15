@@ -18,6 +18,25 @@ export interface CreditPolicy {
   processingFeeBps: number;
   minProcessingFeePiastres: number;
   offerValidityHours: number;
+  /** Late-payment interest per month (decided 15 Dec 2026, subject to counsel). Charged from step 6. */
+  lateInterestMonthlyBps: number;
+  /**
+   * Collection route 1 (buyer registered, pays Tadfuq): advance + uplift, capped; lower margin; grade D allowed.
+   * The D advance rate and the margin discount are open decisions: placeholders below.
+   */
+  buyerDirect: { advanceUpliftBps: number; maxAdvanceBps: number; marginDiscountBps: number; gradeDAdvanceBps: number; gradeDMarginBps: number };
+  /** Company credit reviews (step 5). */
+  review: CreditReviewPolicy;
+}
+
+export interface CreditReviewPolicy {
+  validityDays: number;               // a facility is reviewed every 12 months
+  noticeDays: number;                 // the owner is told this many days before
+  bureauMaxAgeDays: number;           // reuse a bureau report younger than this
+  maxWorstDaysPastDue: number;        // hard stop above this
+  maxReturnedCheques12m: number;      // hard stop at or above this (bureau or bank)
+  minBankInflowCoverageBps: number;   // flag when bank inflows are below this share of ETA turnover
+  minStatementMonths: number;         // statements should cover this many months
 }
 
 export type Grade = 'A' | 'B' | 'C' | 'D';
@@ -75,10 +94,10 @@ export interface AppConfig {
 const EGP = 100; // piastres per pound
 
 export const defaultCreditPolicy: CreditPolicy = {
-  engineVersion: 'rules-v0.1',
+  engineVersion: 'rules-v0.2',
   minTicketPiastres: 10_000 * EGP,
-  minTenorDays: 7,
-  maxTenorDays: 180,
+  minTenorDays: 15,                             // decided 15 Dec 2026: any day from 15 to 120
+  maxTenorDays: 120,
   maxInvoiceAgeDays: 90,
   minSellerMonthsOnEta: 6,
   costOfFundsBps: 2_400,                        // placeholder: set from the signed bank line
@@ -88,6 +107,17 @@ export const defaultCreditPolicy: CreditPolicy = {
   processingFeeBps: 50,
   minProcessingFeePiastres: 250 * EGP,
   offerValidityHours: 48,
+  lateInterestMonthlyBps: 300,
+  buyerDirect: { advanceUpliftBps: 1_000, maxAdvanceBps: 9_500, marginDiscountBps: 100, gradeDAdvanceBps: 6_500, gradeDMarginBps: 1_200 },
+  review: {
+    validityDays: 365,
+    noticeDays: 30,
+    bureauMaxAgeDays: 90,
+    maxWorstDaysPastDue: 90,
+    maxReturnedCheques12m: 3,
+    minBankInflowCoverageBps: 4_000,
+    minStatementMonths: 6,
+  },
 };
 
 export interface AuthConfig {

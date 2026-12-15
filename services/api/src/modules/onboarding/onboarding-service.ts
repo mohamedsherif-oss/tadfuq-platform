@@ -20,7 +20,9 @@ import type { FieldCipher } from '../../lib/secrets.js';
 import type { Store } from '../../repositories/store.js';
 import type { InvoiceService } from '../invoices/invoice-service.js';
 
-export const REQUIRED_DOCUMENTS: DocumentType[] = ['commercial_register', 'tax_card', 'signatory_national_id'];
+export const REQUIRED_DOCUMENTS: DocumentType[] = ['commercial_register', 'tax_card', 'signatory_national_id', 'bank_statement'];
+/** Types where every upload is kept (several accounts or months), not replaced. */
+const MULTIPLE: DocumentType[] = ['bank_statement', 'other'];
 const EGYPT_MOBILE = /^\+201[0125]\d{8}$/;
 const OTP_TTL_SEC = 600;
 const OTP_ATTEMPTS = 5;
@@ -264,7 +266,8 @@ export class OnboardingService {
     const data = Buffer.from(input.dataBase64, 'base64');
     if (!data.length) throw unprocessable('The file is empty');
     if (data.length > this.d.policy.maxDocumentBytes) throw unprocessable('Files can be up to 5 MB');
-    if (sniff(data) !== input.contentType) throw unprocessable('The file is not a PDF, JPG or PNG, or its type does not match');
+    if (input.contentType === 'text/csv' && input.docType !== 'bank_statement') throw unprocessable('CSV files are accepted for bank statements only');
+    if (sniff(data) !== input.contentType) throw unprocessable('The file is not a PDF, JPG, PNG or CSV, or its type does not match');
     const today = this.d.today();
     if (input.docType === 'commercial_register') {
       if (!input.issuedOn) throw unprocessable('Give the date the commercial register extract was issued');
@@ -281,7 +284,7 @@ export class OnboardingService {
     doc.storageKey = `smes/${sme.id}/documents/${doc.id}`;
     await this.d.storage.put(doc.storageKey, data);
     await this.d.store.transaction(async () => {
-      if (input.docType !== 'other') {
+      if (!MULTIPLE.includes(input.docType)) {
         for (const old of await this.d.store.documents.bySme(sme.id)) {
           if (old.docType === input.docType && !old.superseded) { old.superseded = true; await this.d.store.documents.put(old); }
         }
@@ -476,5 +479,8 @@ function sniff(b: Buffer): SmeDocument['contentType'] | undefined {
   if (b.subarray(0, 5).toString('latin1') === '%PDF-') return 'application/pdf';
   if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
   if (b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
+  // CSV: valid UTF-8 text with separators and line breaks, no binary bytes.
+  const text = b.toString('utf8');
+  if (!text.includes('\uFFFD') && !b.includes(0) && /[,;]/.test(text) && /\n/.test(text)) return 'text/csv';
   return undefined;
 }

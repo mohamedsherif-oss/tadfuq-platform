@@ -35,6 +35,7 @@ export const PERMISSIONS = {
   // Credit: an officer proposes, the head of credit approves (two people, always)
   'credit.propose': { staff: ['admin', 'credit', 'head_of_credit'], customer: [] },
   'credit.approve': { staff: ['admin', 'head_of_credit'], customer: [] },
+  'credit.read': { staff: FIN_STAFF, customer: [] },
   'payout_account.propose': { staff: ['admin', 'credit', 'head_of_credit'], customer: [] },
   'payout_account.approve': { staff: ['admin', 'head_of_credit'], customer: [] },
   // Invoices and financing

@@ -43,7 +43,7 @@ docker compose up --build    # API :3000, worker, forecast :8000, PostgreSQL :54
 **Running the tests.**
 
 ```bash
-cd services/api && npm test          # 47 tests, in-memory (PostgreSQL- and Keycloak-only ones skip)
+cd services/api && npm test          # 60 tests, in-memory (PostgreSQL- and Keycloak-only ones skip)
 cd services/api && npm run test:pg   # the same tests on PostgreSQL + Redis
 cd services/forecast && pytest       # 5 tests: delay learning, gap detection, API
 ```
@@ -98,6 +98,11 @@ Money-moving calls (`/factoring/:id/accept`, supplier payments) need an `Idempot
 | POST | `/smes/:id/identity` | Signatory's national ID + selfie check (3 attempts a day) |
 | POST | `/smes/:id/submit` | Submit for review (owner) |
 | GET / POST / PATCH / DELETE | `/smes/:id/users[/:userId]` | Team: list, invite by mobile with a role, change role, remove |
+| POST | `/smes/:id/credit-reviews` | Credit officer runs a company review (initial or annual): ETA, I-Score, bank statements, score, rule limit, hard stops, flags |
+| GET | `/smes/:id/credit-reviews`, `/credit-reviews/:id` | Reviews and their full inputs |
+| POST | `/credit-reviews/:id/propose` | Officer proposes approve (with limit) or decline; the head of credit decides at `/approvals/:id/decide` |
+| GET | `/credit/reviews-due` | Facilities whose annual review is due or overdue |
+| GET | `/smes/:id/facility` | Customer: limit, used, available, review date |
 | POST | `/auth/step-up/start`, `/auth/step-up/verify` | Customer second sign-in step: SMS code + location or selfie (FRA Decision 140) |
 | GET | `/me/sign-ins` | My recent sign-ins (time, method, factors, network, location) |
 | POST | `/smes/:id/payout-account` | Staff propose a new payout account (needs a second person) |
@@ -105,7 +110,7 @@ Money-moving calls (`/factoring/:id/accept`, supplier payments) need an `Idempot
 | POST | `/approvals/:id/decide` | Approve or reject (never your own) |
 | GET | `/audit/verify` | Check the audit log's hash chain |
 | POST | `/smes/:id/factoring/quote` | Assess invoices without making an offer |
-| POST | `/smes/:id/factoring/offers` | Make a factoring offer |
+| POST | `/smes/:id/factoring/offers` (optional `route`: buyer_direct, notified, undisclosed) | Make a factoring offer |
 | POST | `/factoring/:id/accept` | Accept: registry freeze → loan core → payout |
 | GET | `/factoring/:id` | Factoring request status |
 | POST | `/smes/:id/suppliers` | Add a supplier (IBAN check plus sanctions screening) |

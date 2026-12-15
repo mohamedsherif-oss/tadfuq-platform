@@ -28,6 +28,8 @@ import { ApprovalService } from './modules/approvals/approval-service.js';
 import { OnboardingService, type OwnerInput } from './modules/onboarding/onboarding-service.js';
 import { BuyerService } from './modules/buyers/buyer-service.js';
 import { CashflowService } from './modules/cashflow/cashflow-service.js';
+import { AccountingService } from './modules/accounting/accounting-service.js';
+import type { AccountingSystem } from './adapters/accounting.js';
 import { FundingService } from './modules/funding/funding-service.js';
 import { CreditReviewService, reviewView } from './modules/credit/credit-review-service.js';
 import type { AdvancePosition } from './modules/factoring/advance-account.js';
@@ -56,6 +58,8 @@ export interface Deps {
   esign: ESignatureProvider;
   email: EmailSender;
   insurer: CreditInsurer;
+  /** General ledger (Odoo). */
+  accounting: AccountingSystem;
   /** Injected clock so tests and demos can fix "today". */
   today: () => string;
   close: () => Promise<void>;
@@ -108,6 +112,7 @@ export function buildApp(deps: Deps): FastifyInstance {
     today: deps.today, notifySme: (smeId, en, ar) => onboarding.notifyCompany(smeId, en, ar),
   });
   const cashflow = new CashflowService({ store: deps.store, client: deps.forecast, sms: deps.sms, policy: deps.config.cashflow, positionOf: (r) => ops.positionOf(r), today: deps.today });
+  const accounting = new AccountingService({ store: deps.store, gl: deps.accounting, loanCore: deps.loanCore, policy: deps.config.accounting, today: deps.today });
   const funding = new FundingService({ store: deps.store, approvals, ops, sms: deps.sms, email: deps.email, policy: credit, today: deps.today });
   ops.setAllocator((r, pending) => funding.chooseLine(r, pending));
   factoring.setConcentrationCheck((buyer, advance, pending) => funding.concentrationReasons(buyer, advance, pending));
@@ -866,6 +871,52 @@ export function buildApp(deps: Deps): FastifyInstance {
     }).optional().parse(req.body);
     const input = body && { openingBalanceEgp: body.openingBalance, minBufferEgp: body.minBuffer, horizonDays: body.horizonDays, recurringOutflows: body.recurringOutflows };
     return cashflow.run(sme, actor(req), input);
+  });
+
+  // --- Accounting: Odoo general ledger (step 10) ----------------------------------------------------------
+  app.get('/accounting/trial-balance', async (req) => {
+    authorize(req, 'accounting.read');
+    const { asOf } = z.object({ asOf: isoDay.optional() }).parse(req.query);
+    return accounting.trialBalance(asOf ?? deps.today());
+  });
+
+  app.get('/accounting/journals', async (req) => {
+    authorize(req, 'accounting.read');
+    const q = z.object({ from: isoDay.optional(), to: isoDay.optional() }).parse(req.query);
+    return accounting.journals(q.from, q.to);
+  });
+
+  app.post('/accounting/journals', async (req, reply) => {
+    authorize(req, 'accounting.manage');
+    const { date } = z.object({ date: isoDay }).parse(req.body);
+    const r = await withLock(deps.kv, 'gl-post', 300, () => accounting.postDay(date, actor(req)));
+    return reply.status(r.journal ? 201 : 200).send({ journal: r.journal ?? null, retried: r.retried });
+  });
+
+  app.post('/accounting/reconcile', async (req) => {
+    authorize(req, 'accounting.manage');
+    const { asOf } = z.object({ asOf: isoDay }).parse(req.body);
+    return accounting.reconcile(asOf, actor(req));
+  });
+
+  app.get('/accounting/reconciliations', async (req) => { authorize(req, 'accounting.read'); return deps.store.glReconciliations.recent(); });
+
+  app.post('/accounting/fee-invoices/run', async (req) => {
+    authorize(req, 'accounting.manage');
+    const issued = await withLock(deps.kv, 'fee-invoices', 300, () => accounting.issueFeeInvoices());
+    return { ...issued, eta: await accounting.refreshEtaStatus() };
+  });
+
+  // Customers: Tadfuq's tax invoices for its fees (EN/AR, from Odoo; ETA-validated).
+  app.get('/smes/:smeId/fee-invoices', async (req) => {
+    const sme = await smeFor(req, 'invoices.read');
+    return accounting.feeInvoicesFor(sme.id);
+  });
+
+  app.get('/smes/:smeId/fee-invoices/:invoiceId/pdf', async (req, reply) => {
+    const sme = await smeFor(req, 'invoices.read');
+    const { pdf, number } = await accounting.feeInvoicePdf(sme.id, (req.params as { invoiceId: string }).invoiceId);
+    return reply.header('content-type', 'application/pdf').header('content-disposition', `attachment; filename="${number.replace(/[^A-Za-z0-9_-]/g, '-')}.pdf"`).send(pdf);
   });
 
   // --- Audit (the digital record) ---------------------------------------------------------------

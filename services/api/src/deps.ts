@@ -1,3 +1,4 @@
+import { MockAccounting, OdooAccounting, type AccountingSystem } from './adapters/accounting.js';
 import { MockBureau } from './adapters/bureau.js';
 import { MockEmail } from './adapters/email.js';
 import { MockESignature } from './adapters/esign.js';
@@ -49,6 +50,7 @@ export async function createDeps(config: AppConfig = loadConfig(), env: NodeJS.P
     esign: new MockESignature(),
     email: new MockEmail(),            // email service hosted in Egypt: to be chosen       // Valify / Digified adapter arrives with the contract
     insurer: new MockInsurer(config.credit.operations.insurancePremiumBps),          // I-Score adapter arrives with the membership contract
+    accounting: accountingFrom(env, config),
     storage: new EncryptedStorage(config.documentDir ? new LocalDiskStorage(config.documentDir) : new MemoryStorage(), new FieldCipher(config.fieldKey)),
     today: () => isoDate(new Date()),
     close: async () => { await store.close(); await kv.close(); },
@@ -82,4 +84,16 @@ function directoryFrom(env: NodeJS.ProcessEnv, config: AppConfig): UserDirectory
   }
   if (config.env === 'production') throw new Error('Production needs KEYCLOAK_ADMIN_CLIENT_SECRET to create customer accounts');
   return new MockDirectory();
+}
+
+function accountingFrom(env: NodeJS.ProcessEnv, config: AppConfig): AccountingSystem {
+  if (!env.ODOO_URL) {
+    if (config.env === 'production') throw new Error('Production needs the Odoo general ledger (ODOO_URL)');
+    return new MockAccounting();
+  }
+  const need = (k: string) => { const v = env[k]; if (!v) throw new Error(`ODOO_URL needs ${k}`); return v; };
+  return new OdooAccounting({
+    url: env.ODOO_URL, db: need('ODOO_DB'), username: need('ODOO_USERNAME'), apiKey: need('ODOO_API_KEY'),
+    journalCode: config.accounting.journalCode, salesJournalCode: config.accounting.salesJournalCode, etaUuidField: env.ODOO_ETA_UUID_FIELD,
+  });
 }

@@ -10,7 +10,8 @@ Founders: Bassel Rahmy (CEO), Waleid Gamal Eldien (Chairman), Mohamed Sherif Abd
 services/api/       TypeScript, Node 22, Fastify 5, Zod. Domain logic and HTTP API
   src/adapters/     ETA, FRA registry, loan core (Fineract + mock), payments, forecast, SMS (Cequens), eKYC (ID check, face match),
                     user directory (Keycloak admin), document storage (encrypted), credit bureau (I-Score, mock until contract),
-                    e-signature (Valify/Digified, mock), credit insurer (mock), email (mock; Egypt-hosted service to choose)
+                    e-signature (Valify/Digified, mock), credit insurer (mock), email (mock; Egypt-hosted service to choose),
+                    general ledger (Odoo JSON-RPC + mock)
   src/auth/         Keycloak token checks, roles → permissions, FRA 140 second step (SMS + location / selfie)
   src/infra/        Redis key-value: idempotency keys, locks, rate limits
   src/modules/      smes, onboarding (sign-up, application, documents, owners, identity, test transfer, team), invoices,
@@ -19,15 +20,16 @@ services/api/       TypeScript, Node 22, Fastify 5, Zod. Domain logic and HTTP A
                     position of an advance from its ledger), buyers (Buyer Portal, invoice confirmations, notices of
                     assignment), funding (partner banks, funding lines, borrowing base, covenants, concentration, Partner Bank Portal),
                     payments (debit mandates, suppliers, supplier payments), cashflow (saved inputs, stored forecasts, gap alerts),
-                    approvals (maker-checker)
+                    accounting (daily GL journals, reconciliation, fee tax invoices), approvals (maker-checker)
   src/repositories/ Store interface (async): PostgreSQL (pg-store.ts) and in-memory (tests)
   src/jobs/         background jobs; src/worker.ts runs them on BullMQ
   src/db/migrate.ts applies db/migrations in order, refuses edited migrations
   test/             vitest: unit, API flows, platform (auth, idempotency, Fineract), PostgreSQL guarantees
 services/forecast/  Python, FastAPI, NumPy. Monte Carlo cash-flow forecast (model "mc-delay-v0.1")
-db/migrations/      PostgreSQL schema (001_init, 002_foundation, 003_onboarding, 004_credit, 005_factoring_core, 006_buyer_portal, 007_funding, 008_payments_cashflow). Never edit one that has run: add a new file
+db/migrations/      PostgreSQL schema (001_init, 002_foundation, 003_onboarding, 004_credit, 005_factoring_core, 006_buyer_portal, 007_funding, 008_payments_cashflow, 009_accounting). Never edit one that has run: add a new file
 infra/keycloak/     the two realms (tadfuq-customers, tadfuq-staff), imported on start
 infra/fineract/     one-time product and charge set-up
+infra/odoo/         chart of accounts (CSV) and Odoo set-up notes
 docs/               CONTEXT.md (background and decisions)
 ```
 
@@ -35,7 +37,7 @@ docs/               CONTEXT.md (background and decisions)
 
 ```bash
 cd services/api && npm install && npm run dev      # seeds demo SME "Nile Snacks Co."; in-memory unless DATABASE_URL is set
-cd services/api && npm test && npm run typecheck   # 95 tests, in-memory (PostgreSQL- and Keycloak-only ones skip)
+cd services/api && npm test && npm run typecheck   # 104 tests, in-memory (PostgreSQL- and Keycloak-only ones skip)
 TEST_KEYCLOAK_URL=http://localhost:8080 npm test   # adds the live Keycloak directory test
 cd services/api && npm run test:pg                 # same tests on PostgreSQL + Redis (local servers)
 cd services/api && npm run migrate                 # apply migrations to DATABASE_URL
@@ -60,6 +62,7 @@ Run the tests (in-memory and `test:pg`) and the typecheck before every commit. A
 - **Partner Bank Portal access is separate too**: `bank_users` (bank_admin, bank_viewer, per partner bank), checked with `authorizeBank(req, perm, bankId)` and `BANK_PERMISSIONS`. A bank sees only its own lines, their covenant tests and the loan tape; a bank admin can put its line on hold.
 - **Every advance is funded from a line, within limits.** At payout the batch picks an active, eligible line with headroom under its limit and borrowing base (bank advance rate × eligible receivables), within the leverage cap on equity; the line funds what its base allows and Tadfuq's own money the rest. No line → the advance stays unfunded and waits. Offers are refused when they would break a buyer-group, sector or single-buyer concentration limit, or when no funding is available. Line set-up and changes need maker-checker; covenants are tested daily and a breach stops drawings and tells the bank.
 - **Supplier payments run on the SME's own account under a signed debit mandate** (e-signed by an owner or signatory, registered with its bank, with a daily limit). The maker of a payment never approves it (API and database); two approvers at or above EGP 100k. Future-dated payments wait for their date; `supplier-payments.run` sends them and follows them to paid/failed. A supplier's new bank account needs a second company user and cancels approvals already given. A screening hit holds the supplier for compliance (two people clear or block). Supplier finance stays off (`SUPPLIER_FINANCE_ENABLED`) until it runs through funding lines, batches and the ledger.
+- **The factoring ledger is the sub-ledger; Odoo is the general ledger.** Nobody books factoring entries in Odoo by hand. `accounting.daily` posts one journal for yesterday: the difference between the sub-ledger snapshot (`AccountingService.snapshot`) and everything already journaled, so it always balances and a re-run posts nothing. Posted journals never change (database trigger); corrections come in the next journal. It then reconciles every account against Odoo and each advance's principal against Fineract (whose own accounting stays off). Account codes live in `ACCOUNTS` (config). Tadfuq's fee tax invoices are raised in Odoo and submitted to the ETA by its Egyptian module.
 - **Company access and roles live in Tadfuq's database** (`company_users`: owner, signatory, finance_manager, viewer, per company), not in Keycloak. Customers' `authorize(req, perm, smeId)` checks the role in that company. Invitations are by mobile number and are claimed when that verified number signs in.
 - **Authentication:** Keycloak, two realms. Customers: password + a second step (passkey/"this phone" in Keycloak, or the API's SMS code + location or selfie). Staff: password + authenticator app, enforced by the realm. `AUTH_MODE=dev` header auth exists for development and tests only and is refused in production. Permissions live in `src/auth/permissions.ts`; check them on every route with `authorize()`.
 - **Secrets at rest are encrypted** (ETA credentials: AES-256-GCM, `FIELD_ENCRYPTION_KEY`). Never log OTPs, passwords or full IBANs.
@@ -100,6 +103,7 @@ These are planning assumptions; the head of credit will own them.
 ## Where things stand and what's next
 
 Done: starter codebase, clickable demo, demo video, design docs (links in `docs/CONTEXT.md`).
+Done 15 Dec 2026, step 10 (accounting): Odoo adapter over JSON-RPC (journals idempotent by ref, balances, fee invoices with partner by tax number, ETA status, invoice PDF; decimal strings at the boundary only) and an in-memory mock, chart of accounts in config and `infra/odoo/chart-of-accounts.csv`, sub-ledger snapshot (payout, discount earned straight-line, fee and VAT, insurance premium, late interest, repayments, surplus to rebates payable, rebates paid, write-off with unearned discount released, recoveries, unmatched receipts to suspense, bank borrowings per funding line as analytic `FL-…`), daily delta journal with retry of failed postings, reconciliation (accounts vs Odoo, principal vs loan core `principalOutstanding`, unposted journals), trial balance EN/AR, fee invoices per payout (`FEE-TQ-…`, VAT split when `FEE_VAT_BPS` is set) followed to ETA valid, customer list and PDF download. Jobs `accounting.daily` (02:30) and `accounting.fee-invoices` (hourly).
 Done 15 Dec 2026, step 9 (supplier payments and cash flow): debit mandate (e-signed, bank adapter `registerMandate`/`revokeMandate`, daily limit, revoke sends approved payments back), suppliers list/remove, account changes confirmed by a second user (resets approvals), screening queue with two-person compliance decision (`aml.high_risk_decision`), payables with scheduled/open amounts, payment rules (≤ 90 days ahead, not above what is left on the invoice, daily limit, maker never approves, SP- reference, account fixed at final approval), cancel, scheduled release and status tracking (`supplier-payments.run`), invoice marked paid when covered, SMS to the company; cash-flow settings saved per SME, forecast from saved inputs or a what-if, inputs include scheduled supplier payments, payables less what is being paid, advances (payout, repayment on undisclosed, rebates on buyer-paid routes), stored forecasts with request hash, summary (lowest point, financeable amount, stale balance), financing candidates marked financeable, 503 when the forecast service is down, daily `cashflow.daily` with one bilingual SMS alert per new likely gap. IBANs masked in all responses.
 Done 15 Dec 2026, step 8 (funding): partner banks and funding lines (limit, cost, advance rate, eligibility by grade, tenor, days past due, sector and route, covenants PAR30, single-buyer share, leverage; maker-checker on set-up and changes), line chosen at payout with partial funding up to the borrowing base (`fundingLineId`, `fundingShareBps`; payout debits that line), unfunded advances held back, leverage cap on equity (`credit.funding`), concentration limits at offer by buyer group, sector and single buyer plus a funding-available check (`credit.concentration`; buyers classified by sector and group by staff), daily covenant test job `funding.line-checks` (breach stops drawings, cure reopens, bank told by SMS/email), portfolio report, Partner Bank Portal (bank users invited by staff and claimed by mobile, lines with metrics, covenant test history, invoice-level loan tape CSV, hold/release). Demo seed adds a demo bank and a EGP 50m line. Equity, leverage, concentration limits and line terms are placeholders for the CFO and the banks.
 Done 15 Dec 2026, step 7 (Buyer Portal and notices): buyer invitations by the SME (only buyers it has invoiced) or by staff, buyer users and roles, Buyer Portal terms e-signed by the buyer admin (pay Tadfuq only, honest confirmation, no set-off), verification by Tadfuq staff (not the signer), route-1 offers held for buyer confirmation (5 days) with disputes closing the offer, buyer worklist (to confirm, to pay, where to pay, paid), notices of assignment with content hash, bilingual instruction, delivery by portal/SMS/email/courier, acknowledgement and courier tracking, buyer contact required for notified offers, collection account in config (`COLLECTION_IBAN`).
@@ -109,7 +113,7 @@ Done 15 Dec 2026, step 4 (onboarding): sign-up by SMS code (account created in K
 Done 15 Dec 2026 (branch build/r0-foundation), build steps 0–3: PostgreSQL store and migrations, Redis (idempotency, locks, rate limits, BullMQ worker), Keycloak realms and token checks, roles and permissions, FRA 140 second step, maker-checker, hash-chained audit, Fineract adapter, CI.
 
 Build plan (one step at a time, tests and a commit at the end of each):
-10. Accounting: Odoo adapter. 11. Compliance: AML/CFT, complaints, FRA reports, data protection (Law 151, Decrees 139/141). 12. Front ends (EN/AR). 13. Deployment on Huawei Cloud Cairo.
+11. Compliance: AML/CFT, complaints, FRA reports, data protection (Law 151, Decrees 139/141). 12. Front ends (EN/AR). 13. Deployment on Huawei Cloud Cairo.
 
 Still open in steps 0–3: a Keycloak browser flow that sets amr for passkeys (until then customers use the API second step); Fineract set-up script not yet run against a live Fineract.
 

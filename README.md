@@ -144,6 +144,11 @@ Money-moving calls (`/factoring/:id/accept`, supplier payments) need an `Idempot
 | POST | `/supplier-payments/:id/approve` | Approve (never the maker); sent on its date once enough approvals are in |
 | POST | `/smes/:id/supplier-payments/:paymentId/cancel` | Cancel before it is sent |
 | GET / POST | `/compliance/screening`, `/compliance/suppliers/:id/screening` | Suppliers held by screening; clear or block (second officer approves) |
+| GET | `/accounting/trial-balance?asOf=`, `/accounting/journals` | Sub-ledger trial balance (EN/AR names); journals sent to Odoo |
+| POST | `/accounting/journals` `{date}`, `/accounting/reconcile` `{asOf}` | Post a day's journal now; reconcile with Odoo and the loan core |
+| GET | `/accounting/reconciliations` | Recent reconciliation results |
+| POST | `/accounting/fee-invoices/run` | Raise pending fee invoices and refresh their ETA status |
+| GET | `/smes/:id/fee-invoices`, `.../:invoiceId/pdf` | The SME's fee tax invoices from Tadfuq, and the PDF |
 | GET | `/smes/:id/cashflow` | Saved inputs, latest stored forecast, open gap alerts |
 | PUT | `/smes/:id/cashflow/settings` | Save bank balance and date, buffer, horizon, recurring costs, alerts on/off |
 | POST | `/smes/:id/cashflow/forecast` | Run the forecast: empty body uses the saved inputs; a body is a what-if |

@@ -87,6 +87,36 @@ export interface PaymentPolicy {
   mandateVersion: string;
 }
 
+/** Chart of accounts in Odoo (codes are placeholders for the finance manager and auditor to confirm). */
+export const ACCOUNTS = {
+  collectionBank: { code: '110100', name: 'Collection account (bank)', nameAr: 'حساب التحصيل (بنك)' },
+  operatingBank: { code: '110200', name: 'Operating and disbursement account (bank)', nameAr: 'حساب التشغيل والصرف (بنك)' },
+  receivables: { code: '120100', name: 'Factoring receivables (advances)', nameAr: 'مدينو التخصيم (تمويلات)' },
+  lateInterestReceivable: { code: '120200', name: 'Late interest receivable', nameAr: 'فوائد تأخير مستحقة' },
+  borrowings: { code: '210100', name: 'Bank borrowings: funding lines', nameAr: 'قروض بنكية: خطوط التمويل' },
+  unearnedDiscount: { code: '220100', name: 'Unearned discount income', nameAr: 'إيرادات خصم مؤجلة' },
+  rebatesPayable: { code: '220200', name: 'Rebates payable to SMEs', nameAr: 'مبالغ مستحقة الرد للعملاء' },
+  suspense: { code: '220300', name: 'Unidentified receipts (suspense)', nameAr: 'متحصلات غير محددة (حساب معلق)' },
+  insurancePayable: { code: '220400', name: 'Credit insurance premiums payable', nameAr: 'أقساط تأمين ائتمان مستحقة' },
+  vatOutput: { code: '220500', name: 'VAT output on fees', nameAr: 'ضريبة القيمة المضافة على الرسوم' },
+  discountIncome: { code: '410100', name: 'Discount income', nameAr: 'إيرادات الخصم' },
+  feeIncome: { code: '410200', name: 'Service fee income', nameAr: 'إيرادات رسوم الخدمة' },
+  lateInterestIncome: { code: '410300', name: 'Late interest income', nameAr: 'إيرادات فوائد التأخير' },
+  recoveries: { code: '410400', name: 'Recoveries on written-off advances', nameAr: 'متحصلات من ديون معدومة' },
+  creditLosses: { code: '510100', name: 'Credit losses', nameAr: 'خسائر ائتمانية' },
+  insuranceExpense: { code: '510200', name: 'Credit insurance premiums', nameAr: 'أقساط تأمين الائتمان' },
+} as const;
+export type AccountKey = keyof typeof ACCOUNTS;
+
+export interface AccountingPolicy {
+  journalCode: string;
+  salesJournalCode: string;
+  /** VAT on Tadfuq's service fee, in basis points. 0 until counsel/tax advisor confirms (fee taken as VAT-inclusive when set). */
+  feeTaxBps: number;
+  /** Fee invoices are raised once the advance is paid out. */
+  feeInvoices: boolean;
+}
+
 export interface CashflowPolicy {
   /** Gaps at least this likely trigger an alert. */
   alertMinProbability: number;
@@ -109,6 +139,7 @@ export interface AppConfig {
   credit: CreditPolicy;
   payments: PaymentPolicy;
   cashflow: CashflowPolicy;
+  accounting: AccountingPolicy;
   onboarding: OnboardingPolicy;
   /** Tadfuq's collection account: where buyers and SMEs pay. */
   collectionAccount: { bank: string; iban: string; name: string };
@@ -194,6 +225,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       mandateVersion: 'debit-mandate-v1',
     },
     cashflow: { alertMinProbability: 0.5, staleBalanceDays: 7 },
+    accounting: {
+      journalCode: env.ODOO_JOURNAL ?? 'TQF', salesJournalCode: env.ODOO_SALES_JOURNAL ?? 'INV',
+      feeTaxBps: Number(env.FEE_VAT_BPS ?? 0), feeInvoices: env.FEE_INVOICES !== 'false',
+    },
     onboarding: defaultOnboardingPolicy,
     documentDir: env.DOCUMENT_DIR,
     collectionAccount: {

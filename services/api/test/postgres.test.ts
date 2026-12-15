@@ -35,6 +35,15 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('PostgreSQL guarantees', () => {
     await expect(deps.store.mandates.put({ ...m, id: deps.store.newId() })).rejects.toThrow(/payment_mandates_one_active/);
   });
 
+  it('never changes a posted journal', async () => {
+    const store = PgStore.connect(await freshPgUrl(), new FieldCipher(DEV_ONLY_KEY), 2);
+    const j = { id: store.newId(), ref: 'TQ-GL-2026-12-15-1', journalDate: '2026-12-15', lines: [{ account: '120100', label: 'a', debit: 100, credit: 0 }, { account: '110200', label: 'b', debit: 0, credit: 100 }],
+      totalPiastres: 100, linesHash: 'h1', status: 'posted' as const, attempts: 1, createdBy: 't', createdAt: new Date().toISOString(), moveId: 'M1' };
+    await store.glJournals.put(j);
+    await expect(store.glJournals.put({ ...j, moveId: 'M2' })).rejects.toThrow(/posted journal cannot be changed/);
+    await store.close();
+  });
+
   it('rolls back every write in a failed transaction', async () => {
     const store = PgStore.connect(await freshPgUrl(), new FieldCipher(DEV_ONLY_KEY), 2);
     await expect(store.transaction(async () => {

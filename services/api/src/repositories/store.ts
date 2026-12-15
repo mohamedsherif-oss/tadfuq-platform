@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type {
   Approval, AssignmentNotice, AuditEntry, BankTransaction, BankUser, BureauReport, BuyerUser, FundingLine, LineCheck, PartnerBank, CompanyUser, InvoiceConfirmation, LedgerEntry, PayoutBatch, Counterparty, CreditAssessment, CreditReview, FactoringRequest, Id, IdentityCheck, Invoice,
-  PayoutVerification, PaymentMandate, CashflowSettings, StoredForecast, CashflowAlert, SignInEvent, Sme, SmeDocument, SmeOwner, SmeSupplier, SupplierPayment,
+  PayoutVerification, GlJournal, GlReconciliation, FeeInvoice, PaymentMandate, CashflowSettings, StoredForecast, CashflowAlert, SignInEvent, Sme, SmeDocument, SmeOwner, SmeSupplier, SupplierPayment,
 } from '../domain/types.js';
 
 /**
@@ -63,6 +63,9 @@ export interface Store {
   bankTransactions: Table<BankTransaction> & { byStatus(status: BankTransaction['status']): Promise<BankTransaction[]>; byRequest(requestId: Id): Promise<BankTransaction[]>; byBankRef(account: string, bankRef: string): Promise<BankTransaction | undefined> };
   suppliers: Table<SmeSupplier> & { bySme(smeId: Id): Promise<SmeSupplier[]> };
   supplierPayments: Table<SupplierPayment> & { bySme(smeId: Id): Promise<SupplierPayment[]>; byStatus(statuses: SupplierPayment['status'][]): Promise<SupplierPayment[]> };
+  glJournals: { put(j: GlJournal): Promise<GlJournal>; all(): Promise<GlJournal[]>; byStatus(s: GlJournal['status'][]): Promise<GlJournal[]> };
+  glReconciliations: { put(r: GlReconciliation): Promise<GlReconciliation>; recent(limit?: number): Promise<GlReconciliation[]> };
+  feeInvoices: Table<FeeInvoice> & { byRequest(requestId: Id): Promise<FeeInvoice | undefined>; bySme(smeId: Id): Promise<FeeInvoice[]> };
   mandates: Table<PaymentMandate> & { bySme(smeId: Id): Promise<PaymentMandate[]> };
   cashflow: {
     settings(smeId: Id): Promise<CashflowSettings | undefined>;
@@ -116,6 +119,9 @@ class MemFactoring extends MemTable<FactoringRequest> {
 }
 class MemBySme<T extends { id: Id; smeId: Id }> extends MemTable<T> {
   async bySme(smeId: Id) { return this.where((r) => r.smeId === smeId); }
+}
+class MemFeeInvoices extends MemBySme<FeeInvoice> {
+  async byRequest(requestId: Id) { return this.where((f) => f.requestId === requestId)[0]; }
 }
 class MemSupplierPayments extends MemBySme<SupplierPayment> {
   async byStatus(s: SupplierPayment['status'][]) { return this.where((p) => s.includes(p.status)); }
@@ -191,6 +197,28 @@ export function createInMemoryStore(): Store {
     suppliers: new MemBySme<SmeSupplier>(),
     supplierPayments: new MemSupplierPayments(),
     mandates: new MemBySme<PaymentMandate>(),
+    glJournals: (() => {
+      const t = new MemTable<GlJournal>();
+      return {
+        put: async (j: GlJournal) => {
+          const old = await t.get(j.id);
+          if (old?.status === 'posted') throw new Error('A posted journal cannot be changed');
+          if (old && old.linesHash !== j.linesHash) throw new Error('Journal lines cannot be changed');
+          if (!old && (await t.all()).some((x) => x.ref === j.ref)) throw new Error('duplicate journal ref');
+          return t.put(j);
+        },
+        all: async () => (await t.all()).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.ref.localeCompare(b.ref)),
+        byStatus: async (st: GlJournal['status'][]) => (await t.all()).filter((j) => st.includes(j.status)).sort((a, b) => a.ref.localeCompare(b.ref)),
+      };
+    })(),
+    glReconciliations: (() => {
+      const rows: GlReconciliation[] = [];
+      return {
+        put: async (r: GlReconciliation) => { rows.push(structuredClone(r)); return r; },
+        recent: async (limit = 30) => rows.slice(-limit).reverse().map((r) => structuredClone(r)),
+      };
+    })(),
+    feeInvoices: new MemFeeInvoices(),
     cashflow: (() => {
       const settings = new Map<Id, CashflowSettings>();
       const forecasts: StoredForecast[] = [];

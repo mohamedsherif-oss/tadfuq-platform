@@ -72,6 +72,9 @@ export const PERMISSIONS = {
   'aml.review': { staff: ['admin', 'compliance'], customer: [] },
   'aml.approve': { staff: ['admin', 'compliance'], customer: [] },
   'cashflow.read': { staff: ['admin', 'credit', 'head_of_credit'], customer: ['owner', 'signatory', 'finance_manager', 'viewer'] },
+  // Accounting (step 10)
+  'accounting.read': { staff: ['admin', 'finance', 'readonly', 'compliance', 'head_of_credit'], customer: [] },
+  'accounting.manage': { staff: ['admin', 'finance'], customer: [] },
   // Control functions
   'approvals.read': { staff: FIN_STAFF, customer: [] },
   'audit.read': { staff: ['admin', 'compliance', 'readonly', 'finance', 'head_of_credit'], customer: [] },

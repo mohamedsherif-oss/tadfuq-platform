@@ -31,6 +31,8 @@ export interface LoanCore {
   writeOff(contractId: string, date: string, note: string): Promise<{ transactionId: string }>;
   /** Money received after a write-off. */
   recordRecovery(req: RepaymentRequest): Promise<{ transactionId: string }>;
+  /** Principal still owed on a contract, for the daily sub-ledger check. */
+  principalOutstanding(contractId: string): Promise<number>;
 }
 
 export class MockLoanCore implements LoanCore {
@@ -45,6 +47,12 @@ export class MockLoanCore implements LoanCore {
   readonly recoveries: RepaymentRequest[] = [];
   async writeOff(contractId: string, date: string) { this.writeOffs.push({ contractId, date }); return { transactionId: `WO-${contractId}` }; }
   async recordRecovery(req: RepaymentRequest) { this.recoveries.push(req); return { transactionId: `RC-${req.reference}` }; }
+  async principalOutstanding(contractId: string) {
+    const b = this.booked.find((x) => `LC-${x.externalRef}` === contractId);
+    if (!b || this.writeOffs.some((w) => w.contractId === contractId)) return 0;
+    const repaid = this.repayments.filter((r) => r.contractId === contractId).reduce((a, r) => a + r.amountPiastres, 0);
+    return Math.max(0, b.principalPiastres - repaid);
+  }
 }
 
 export interface FineractConfig {
@@ -131,6 +139,11 @@ export class FineractLoanCore implements LoanCore {
     return { transactionId: String(res!.resourceId) };
   }
 
+  async principalOutstanding(contractId: string): Promise<number> {
+    const loan = await this.call<{ summary?: { principalOutstanding?: number | string } }>('GET', `/loans/${enc(contractId)}?associations=`);
+    return piastres(String(loan?.summary?.principalOutstanding ?? '0'));
+  }
+
   private async approveAndDisburse(loanId: number, req: BookingRequest) {
     await this.call('POST', `/loans/${loanId}?command=approve`, { ...FMT, approvedOnDate: req.disbursementDate, expectedDisbursementDate: req.disbursementDate },
       false, `approve-${req.externalRef}`);
@@ -173,6 +186,13 @@ const enc = encodeURIComponent;
 export function amount(piastres: number): string {
   if (!Number.isInteger(piastres) || piastres < 0) throw new Error(`Bad amount ${piastres}`);
   return `${Math.trunc(piastres / 100)}.${String(piastres % 100).padStart(2, '0')}`;
+}
+/** A decimal amount from an outside system ("1234.5") to piastres, without floating point. */
+export function piastres(decimal: string): number {
+  const m = /^(-?)(\d+)(?:\.(\d{1,2})\d*)?$/.exec(decimal.trim());
+  if (!m) throw new Error(`Bad decimal amount ${decimal}`);
+  const v = Number(m[2]) * 100 + Number((m[3] ?? '0').padEnd(2, '0'));
+  return m[1] ? -v : v;
 }
 const dayDiff = (a: string, b: string) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000);
 function describe(body: unknown): string {

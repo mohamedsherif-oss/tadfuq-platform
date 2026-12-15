@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import type {
   Approval, AssignmentNotice, AuditEntry, BankTransaction, BankUser, BureauReport, BuyerUser, FundingLine, LineCheck, PartnerBank, CompanyUser, InvoiceConfirmation, LedgerEntry, PayoutBatch, Counterparty, CreditAssessment, CreditReview, FactoringRequest, Id, IdentityCheck, Invoice,
-  PayoutVerification, PaymentMandate, CashflowSettings, StoredForecast, CashflowAlert, SignInEvent, Sme, SmeDocument, SmeOwner, SmeSupplier, SupplierPayment,
+  PayoutVerification, GlJournal, GlReconciliation, FeeInvoice, PaymentMandate, CashflowSettings, StoredForecast, CashflowAlert, SignInEvent, Sme, SmeDocument, SmeOwner, SmeSupplier, SupplierPayment,
 } from '../domain/types.js';
 import type { FieldCipher } from '../lib/secrets.js';
 import { auditHash, GENESIS, type Store } from './store.js';
@@ -387,6 +387,52 @@ export class PgStore implements Store {
       }
       return p;
     }),
+  };
+
+  // --- Accounting (step 10) -----------------------------------------------------------------------------------
+  private toJ = (r: Row): GlJournal => ({
+    id: r.id, ref: r.ref, journalDate: r.journal_date, lines: r.lines, totalPiastres: Number(r.total_piastres), linesHash: r.lines_hash, status: r.status,
+    moveId: opt(r.move_id), error: opt(r.error), attempts: r.attempts, createdBy: r.created_by, createdAt: iso(r.created_at), postedAt: r.posted_at ? iso(r.posted_at) : undefined,
+  });
+  glJournals = {
+    put: async (j: GlJournal) => {
+      await this.q(`INSERT INTO gl_journals (id, ref, journal_date, lines, total_piastres, lines_hash, status, move_id, error, attempts, created_by, created_at, posted_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+        ON CONFLICT (id) DO UPDATE SET status=$7, move_id=$8, error=$9, attempts=$10, posted_at=$13`,
+      [j.id, j.ref, j.journalDate, JSON.stringify(j.lines), j.totalPiastres, j.linesHash, j.status, j.moveId ?? null, j.error ?? null, j.attempts, j.createdBy, j.createdAt, j.postedAt ?? null]);
+      return j;
+    },
+    all: async () => (await this.q('SELECT * FROM gl_journals ORDER BY created_at, ref')).map(this.toJ),
+    byStatus: async (st: GlJournal['status'][]) => (await this.q('SELECT * FROM gl_journals WHERE status = ANY($1) ORDER BY ref', [st])).map(this.toJ),
+  };
+  glReconciliations = {
+    put: async (r: GlReconciliation) => {
+      await this.q(`INSERT INTO gl_reconciliations (id, as_of, status, accounts, loan_core, unposted_journals, run_by, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+        [r.id, r.asOf, r.status, JSON.stringify(r.accounts), JSON.stringify(r.loanCore), r.unpostedJournals, r.runBy, r.createdAt]);
+      return r;
+    },
+    recent: async (limit = 30) => (await this.q('SELECT * FROM gl_reconciliations ORDER BY created_at DESC LIMIT $1', [limit])).map((r) => ({
+      id: r.id, asOf: r.as_of, status: r.status, accounts: r.accounts, loanCore: r.loan_core, unpostedJournals: r.unposted_journals, runBy: r.run_by, createdAt: iso(r.created_at),
+    })),
+  };
+  private toFi = (r: Row): FeeInvoice => ({
+    id: r.id, requestId: r.request_id, smeId: r.sme_id, ref: r.ref, issueDate: r.issue_date, netPiastres: Number(r.net_piastres), taxPiastres: Number(r.tax_piastres),
+    totalPiastres: Number(r.total_piastres), status: r.status, odooInvoiceId: opt(r.odoo_invoice_id), number: opt(r.number), etaUuid: opt(r.eta_uuid),
+    etaStatus: opt(r.eta_status), error: opt(r.error), createdAt: iso(r.created_at), updatedAt: iso(r.updated_at),
+  });
+  feeInvoices = {
+    get: async (id: Id) => { const [r] = await this.q('SELECT * FROM fee_invoices WHERE id = $1', [id]); return r && this.toFi(r); },
+    all: async () => (await this.q('SELECT * FROM fee_invoices ORDER BY created_at')).map(this.toFi),
+    byRequest: async (id: Id) => { const [r] = await this.q('SELECT * FROM fee_invoices WHERE request_id = $1', [id]); return r && this.toFi(r); },
+    bySme: async (smeId: Id) => (await this.q('SELECT * FROM fee_invoices WHERE sme_id = $1 ORDER BY issue_date, created_at', [smeId])).map(this.toFi),
+    put: async (f: FeeInvoice) => {
+      await this.q(`INSERT INTO fee_invoices (id, request_id, sme_id, ref, issue_date, net_piastres, tax_piastres, total_piastres, status, odoo_invoice_id, number,
+          eta_uuid, eta_status, error, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,now())
+        ON CONFLICT (id) DO UPDATE SET status=$9, odoo_invoice_id=$10, number=$11, eta_uuid=$12, eta_status=$13, error=$14, updated_at=now()`,
+      [f.id, f.requestId, f.smeId, f.ref, f.issueDate, f.netPiastres, f.taxPiastres, f.totalPiastres, f.status, f.odooInvoiceId ?? null, f.number ?? null,
+        f.etaUuid ?? null, f.etaStatus ?? null, f.error ?? null, f.createdAt]);
+      return f;
+    },
   };
 
   // --- Payment mandates and cash flow (step 9) -------------------------------------------------------------

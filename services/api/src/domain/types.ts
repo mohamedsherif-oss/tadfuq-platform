@@ -565,3 +565,52 @@ export interface BankUser {
   createdAt: string;
   updatedAt: string;
 }
+
+// --- Accounting (step 10) ----------------------------------------------------------------------------------
+export interface GlLine { account: string; analytic?: string; label: string; debit: number; credit: number }   // piastres
+
+export interface GlJournal {
+  id: Id;
+  ref: string;
+  journalDate: string;
+  lines: GlLine[];
+  totalPiastres: number;
+  linesHash: string;
+  status: 'pending' | 'posted' | 'failed';
+  moveId?: string;
+  error?: string;
+  attempts: number;
+  createdBy: string;
+  createdAt: string;
+  postedAt?: string;
+}
+
+export interface GlReconciliation {
+  id: Id;
+  asOf: string;
+  status: 'ok' | 'differences';
+  accounts: { account: string; name: string; subledger: number; gl: number; difference: number }[];
+  loanCore: { reference: string; contractId: string; subledger: number; loanCore: number; difference: number }[];
+  unpostedJournals: number;
+  runBy: string;
+  createdAt: string;
+}
+
+export interface FeeInvoice {
+  id: Id;
+  requestId: Id;
+  smeId: Id;
+  ref: string;
+  issueDate: string;
+  netPiastres: number;
+  taxPiastres: number;
+  totalPiastres: number;
+  status: 'pending' | 'issued' | 'failed';
+  odooInvoiceId?: string;
+  number?: string;
+  etaUuid?: string;
+  etaStatus?: 'pending' | 'valid' | 'invalid' | 'rejected';
+  error?: string;
+  createdAt: string;
+  updatedAt: string;
+}

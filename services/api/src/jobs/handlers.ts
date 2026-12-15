@@ -141,6 +141,27 @@ export async function runSupplierPayments(deps: Deps) { return (await paymentSer
 /** Re-forecasts every SME with saved inputs and sends alerts for new likely gaps. */
 export async function cashflowDaily(deps: Deps) { return (await paymentServices(deps)).cashflow.dailyRun(); }
 
+async function accountingService(deps: Deps) {
+  const { AccountingService } = await import('../modules/accounting/accounting-service.js');
+  return new AccountingService({ store: deps.store, gl: deps.accounting, loanCore: deps.loanCore, policy: deps.config.accounting, today: deps.today });
+}
+
+/** Posts yesterday's journal to Odoo (and retries failed ones), then reconciles sub-ledger, GL and loan core. */
+export async function accountingDaily(deps: Deps) {
+  const { AccountingService } = await import('../modules/accounting/accounting-service.js');
+  const svc = await accountingService(deps);
+  const day = AccountingService.journalDateFor(deps.today());
+  const posted = await svc.postDay(day, 'system:jobs');
+  const rec = await svc.reconcile(day, 'system:jobs');
+  return { day, journal: posted.journal?.ref ?? null, status: posted.journal?.status ?? 'nothing to post', retried: posted.retried, reconciliation: rec.status };
+}
+
+/** Raises fee tax invoices in Odoo for new payouts and follows their ETA status. */
+export async function feeInvoices(deps: Deps) {
+  const svc = await accountingService(deps);
+  return { ...(await svc.issueFeeInvoices()), eta: await svc.refreshEtaStatus() };
+}
+
 export const JOBS = {
   'offers.expire': { every: '*/15 * * * *', run: (d: Deps) => expireOffers(d) },
   'eta.sync-all': { every: '30 1 * * *', run: (d: Deps) => syncAllEta(d) },
@@ -148,6 +169,8 @@ export const JOBS = {
   'funding.line-checks': { every: '45 6 * * *', run: (d: Deps) => checkFundingLines(d) },                    // 06:45 Cairo, after the factoring run
   'supplier-payments.run': { every: '*/20 7-18 * * 0-4', run: (d: Deps) => runSupplierPayments(d) },          // Cairo banking hours, Sun–Thu
   'cashflow.daily': { every: '0 7 * * *', run: (d: Deps) => cashflowDaily(d) },                               // 07:00 Cairo, after the ETA sync and the factoring run
+  'accounting.daily': { every: '30 2 * * *', run: (d: Deps) => accountingDaily(d) },                         // 02:30 Cairo: yesterday's journal and reconciliation
+  'accounting.fee-invoices': { every: '10 * * * *', run: (d: Deps) => feeInvoices(d) },                       // hourly
   'notices.send': { every: '15 * * * *', run: (d: Deps) => sendNotices(d) },                                  // hourly
   'credit.reviews-due': { every: '5 7 * * *', run: (d: Deps) => checkReviewsDue(d) },                          // 07:05 Cairo
   'payout-verifications.send': { every: '*/30 8-17 * * 0-4', run: (d: Deps) => sendPayoutVerifications(d) },   // Cairo banking hours, Sun–Thu   // 01:30 Cairo, after the ETA's daily cut

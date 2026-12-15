@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import type {
-  Approval, AuditEntry, BureauReport, CompanyUser, Counterparty, CreditAssessment, CreditReview, FactoringRequest, Id, IdentityCheck, Invoice,
+  Approval, AuditEntry, BankTransaction, BureauReport, CompanyUser, LedgerEntry, PayoutBatch, Counterparty, CreditAssessment, CreditReview, FactoringRequest, Id, IdentityCheck, Invoice,
   PayoutVerification, SignInEvent, Sme, SmeDocument, SmeOwner, SmeSupplier, SupplierPayment,
 } from '../domain/types.js';
 import type { FieldCipher } from '../lib/secrets.js';
@@ -288,24 +288,33 @@ export class PgStore implements Store {
     id: r.id, smeId: r.sme_id, kind: r.kind, status: r.status, invoiceIds: r.invoice_ids, assessmentIds: r.assessment_ids,
     advancePiastres: r.advance_piastres, discountPiastres: r.discount_piastres, feePiastres: r.fee_piastres,
     offerExpiresAt: iso(r.offer_expires_at), registryFreezeRefs: r.registry_freeze_refs, loanCoreRef: opt(r.loan_core_ref),
-    disbursementRef: opt(r.disbursement_ref), collectionRoute: r.collection_route, createdAt: iso(r.created_at),
+    disbursementRef: opt(r.disbursement_ref), collectionRoute: r.collection_route, reference: r.reference,
+    dueDate: opt(r.due_date), agreement: opt(r.agreement), batchId: opt(r.batch_id), insurance: opt(r.insurance),
+    noticeDue: r.notice_due, acceleratedAt: r.accelerated_at ? iso(r.accelerated_at) : undefined,
+    defaultedAt: r.defaulted_at ? iso(r.defaulted_at) : undefined, closedAt: r.closed_at ? iso(r.closed_at) : undefined,
+    createdAt: iso(r.created_at),
   });
   factoring = {
     get: async (id: Id) => { const [r] = await this.q(`${this.FR_SELECT} WHERE fr.id = $1 GROUP BY fr.id`, [id]); return r && this.toFr(r); },
     bySme: async (smeId: Id) => (await this.q(`${this.FR_SELECT} WHERE fr.sme_id = $1 GROUP BY fr.id ORDER BY fr.created_at`, [smeId])).map(this.toFr),
     byStatus: async (s: FactoringRequest['status'][]) =>
       (await this.q(`${this.FR_SELECT} WHERE fr.status = ANY($1) GROUP BY fr.id ORDER BY fr.created_at`, [s])).map(this.toFr),
+    byReference: async (ref: string) => { const [r] = await this.q(`${this.FR_SELECT} WHERE fr.reference = $1 GROUP BY fr.id`, [ref]); return r && this.toFr(r); },
     byInvoice: async (invoiceId: Id) => (await this.q(`${this.FR_SELECT} WHERE fr.id IN
         (SELECT request_id FROM factoring_request_invoices WHERE invoice_id = $1) GROUP BY fr.id ORDER BY fr.created_at`, [invoiceId])).map(this.toFr),
     all: async () => (await this.q(`${this.FR_SELECT} GROUP BY fr.id ORDER BY fr.created_at`)).map(this.toFr),
     put: (f: FactoringRequest) => this.transaction(async () => {
       await this.q(`INSERT INTO factoring_requests (id, sme_id, kind, status, advance_piastres, discount_piastres, fee_piastres,
-          offer_expires_at, registry_freeze_refs, loan_core_ref, disbursement_ref, collection_route, created_at)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+          offer_expires_at, registry_freeze_refs, loan_core_ref, disbursement_ref, collection_route, created_at, reference, due_date,
+          agreement, batch_id, insurance, notice_due, accelerated_at, defaulted_at, closed_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
         ON CONFLICT (id) DO UPDATE SET status=$4, advance_piastres=$5, discount_piastres=$6, fee_piastres=$7, offer_expires_at=$8,
-          registry_freeze_refs=$9, loan_core_ref=$10, disbursement_ref=$11, collection_route=$12`,
+          registry_freeze_refs=$9, loan_core_ref=$10, disbursement_ref=$11, collection_route=$12, due_date=$15, agreement=$16,
+          batch_id=$17, insurance=$18, notice_due=$19, accelerated_at=$20, defaulted_at=$21, closed_at=$22`,
       [f.id, f.smeId, f.kind, f.status, f.advancePiastres, f.discountPiastres, f.feePiastres, f.offerExpiresAt,
-        f.registryFreezeRefs, f.loanCoreRef ?? null, f.disbursementRef ?? null, f.collectionRoute, f.createdAt]);
+        f.registryFreezeRefs, f.loanCoreRef ?? null, f.disbursementRef ?? null, f.collectionRoute, f.createdAt, f.reference,
+        f.dueDate ?? null, f.agreement ? JSON.stringify(f.agreement) : null, f.batchId ?? null,
+        f.insurance ? JSON.stringify(f.insurance) : null, f.noticeDue ?? false, f.acceleratedAt ?? null, f.defaultedAt ?? null, f.closedAt ?? null]);
       await this.q('DELETE FROM factoring_request_invoices WHERE request_id = $1', [f.id]);
       for (const [pos, invoiceId] of f.invoiceIds.entries()) {
         await this.q('INSERT INTO factoring_request_invoices (request_id, invoice_id, assessment_id, position) VALUES ($1,$2,$3,$4)',
@@ -379,6 +388,58 @@ export class PgStore implements Store {
       [a.id, a.kind, a.entity, a.entityId, JSON.stringify(a.payload), a.status, a.makerId, a.makerAt,
         a.checkerId ?? null, a.checkerAt ?? null, a.reason ?? null]);
       return a;
+    },
+  };
+
+  // --- Advance ledger, payout batches, bank lines ----------------------------------------------------
+  ledger = {
+    append: async (e: LedgerEntry): Promise<boolean> => {
+      const rows = await this.q(`INSERT INTO request_ledger (id, request_id, kind, amount_piastres, value_date, ref, note, created_by, created_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING RETURNING id`,
+      [e.id, e.requestId, e.kind, e.amountPiastres, e.valueDate, e.ref ?? null, e.note ?? null, e.createdBy, e.createdAt]);
+      return rows.length === 1;
+    },
+    byRequest: async (id: Id): Promise<LedgerEntry[]> =>
+      (await this.q('SELECT * FROM request_ledger WHERE request_id = $1 ORDER BY value_date, created_at', [id])).map((r) => ({
+        id: r.id, requestId: r.request_id, kind: r.kind, amountPiastres: r.amount_piastres, valueDate: r.value_date,
+        ref: opt(r.ref), note: opt(r.note), createdBy: r.created_by, createdAt: iso(r.created_at),
+      })),
+  };
+
+  private toBatch = (r: Row): PayoutBatch => ({
+    id: r.id, status: r.status, items: r.items, totalPiastres: r.total_piastres, approvalId: opt(r.approval_id),
+    preparedBy: r.prepared_by, preparedAt: iso(r.prepared_at), sentAt: r.sent_at ? iso(r.sent_at) : undefined,
+  });
+  payoutBatches = {
+    get: async (id: Id) => { const [r] = await this.q('SELECT * FROM payout_batches WHERE id = $1', [id]); return r && this.toBatch(r); },
+    all: async () => (await this.q('SELECT * FROM payout_batches ORDER BY prepared_at')).map(this.toBatch),
+    put: async (b: PayoutBatch) => {
+      await this.q(`INSERT INTO payout_batches (id, status, items, total_piastres, approval_id, prepared_by, prepared_at, sent_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (id) DO UPDATE SET status=$2, items=$3, total_piastres=$4, approval_id=$5, sent_at=$8`,
+      [b.id, b.status, JSON.stringify(b.items), b.totalPiastres, b.approvalId ?? null, b.preparedBy, b.preparedAt, b.sentAt ?? null]);
+      return b;
+    },
+  };
+
+  private toBt = (r: Row): BankTransaction => ({
+    id: r.id, account: r.account, bankRef: r.bank_ref, valueDate: r.value_date, amountPiastres: r.amount_piastres, narrative: r.narrative,
+    payerName: opt(r.payer_name), status: r.status, matchedRequestId: opt(r.matched_request_id), matchMethod: opt(r.match_method),
+    importedBy: r.imported_by, importedAt: iso(r.imported_at),
+  });
+  bankTransactions = {
+    get: async (id: Id) => { const [r] = await this.q('SELECT * FROM bank_transactions WHERE id = $1', [id]); return r && this.toBt(r); },
+    all: async () => (await this.q('SELECT * FROM bank_transactions ORDER BY value_date, imported_at')).map(this.toBt),
+    byStatus: async (st: BankTransaction['status']) => (await this.q('SELECT * FROM bank_transactions WHERE status = $1 ORDER BY value_date', [st])).map(this.toBt),
+    byRequest: async (id: Id) => (await this.q('SELECT * FROM bank_transactions WHERE matched_request_id = $1 ORDER BY value_date', [id])).map(this.toBt),
+    byBankRef: async (account: string, ref: string) => { const [r] = await this.q('SELECT * FROM bank_transactions WHERE account = $1 AND bank_ref = $2', [account, ref]); return r && this.toBt(r); },
+    put: async (t: BankTransaction) => {
+      await this.q(`INSERT INTO bank_transactions (id, account, bank_ref, value_date, amount_piastres, narrative, payer_name, status,
+          matched_request_id, match_method, imported_by, imported_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+        ON CONFLICT (id) DO UPDATE SET status=$8, matched_request_id=$9, match_method=$10`,
+      [t.id, t.account, t.bankRef, t.valueDate, t.amountPiastres, t.narrative, t.payerName ?? null, t.status,
+        t.matchedRequestId ?? null, t.matchMethod ?? null, t.importedBy, t.importedAt]);
+      return t;
     },
   };
 

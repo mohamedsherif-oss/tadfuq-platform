@@ -27,6 +27,10 @@ export interface RepaymentRequest {
 export interface LoanCore {
   book(req: BookingRequest): Promise<{ contractId: string }>;
   recordRepayment(req: RepaymentRequest): Promise<{ transactionId: string }>;
+  /** Write-off (FRA Decision 137): closes the contract's balance as a loss. */
+  writeOff(contractId: string, date: string, note: string): Promise<{ transactionId: string }>;
+  /** Money received after a write-off. */
+  recordRecovery(req: RepaymentRequest): Promise<{ transactionId: string }>;
 }
 
 export class MockLoanCore implements LoanCore {
@@ -37,6 +41,10 @@ export class MockLoanCore implements LoanCore {
     return { contractId: `LC-${req.externalRef}` };
   }
   async recordRepayment(req: RepaymentRequest) { this.repayments.push(req); return { transactionId: `TX-${req.reference}` }; }
+  readonly writeOffs: { contractId: string; date: string }[] = [];
+  readonly recoveries: RepaymentRequest[] = [];
+  async writeOff(contractId: string, date: string) { this.writeOffs.push({ contractId, date }); return { transactionId: `WO-${contractId}` }; }
+  async recordRecovery(req: RepaymentRequest) { this.recoveries.push(req); return { transactionId: `RC-${req.reference}` }; }
 }
 
 export interface FineractConfig {
@@ -107,6 +115,19 @@ export class FineractLoanCore implements LoanCore {
       ...FMT, transactionDate: r.date, transactionAmount: amount(r.amountPiastres), externalId: r.reference,
       note: `Repayment ${r.reference}`,
     }, false, `repay-${r.reference}`);
+    return { transactionId: String(res!.resourceId) };
+  }
+
+  async writeOff(contractId: string, date: string, note: string): Promise<{ transactionId: string }> {
+    const res = await this.call<{ resourceId: number }>('POST', `/loans/${enc(contractId)}/transactions?command=writeoff`,
+      { ...FMT, transactionDate: date, note }, false, `writeoff-${contractId}`);
+    return { transactionId: String(res!.resourceId) };
+  }
+
+  async recordRecovery(r: RepaymentRequest): Promise<{ transactionId: string }> {
+    const res = await this.call<{ resourceId: number }>('POST', `/loans/${enc(r.contractId)}/transactions?command=recoverypayment`, {
+      ...FMT, transactionDate: r.date, transactionAmount: amount(r.amountPiastres), externalId: r.reference,
+    }, false, `recovery-${r.reference}`);
     return { transactionId: String(res!.resourceId) };
   }
 

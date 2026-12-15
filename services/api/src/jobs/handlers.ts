@@ -69,9 +69,29 @@ export async function checkReviewsDue(deps: Deps) {
   return svc.checkReviewsDue();
 }
 
+/** Factoring daily run: dilution from new credit notes, late interest, default and acceleration. */
+export async function factoringDailyRun(deps: Deps) {
+  const { ApprovalService } = await import('../modules/approvals/approval-service.js');
+  const { OperationsService } = await import('../modules/factoring/operations-service.js');
+  const { OnboardingService } = await import('../modules/onboarding/onboarding-service.js');
+  const { FieldCipher } = await import('../lib/secrets.js');
+  const onboarding = new OnboardingService({
+    store: deps.store, kv: deps.kv, eta: deps.eta, invoices: new InvoiceService(deps.store, deps.eta), directory: deps.directory,
+    identity: deps.identity, payments: deps.payments, sms: deps.sms, storage: deps.storage, cipher: new FieldCipher(deps.config.fieldKey),
+    policy: deps.config.onboarding, today: deps.today,
+  });
+  const ops = new OperationsService({
+    store: deps.store, approvals: new ApprovalService(deps.store), loanCore: deps.loanCore, payments: deps.payments, registry: deps.registry,
+    insurer: deps.insurer, policy: deps.config.credit, creditLineId: 'BANK-LINE-1', collectionAccount: 'TADFUQ-COLLECTION-1', today: deps.today,
+    notify: (id, en, ar) => onboarding.notifyCompany(id, en, ar),
+  });
+  return ops.dailyRun();
+}
+
 export const JOBS = {
   'offers.expire': { every: '*/15 * * * *', run: (d: Deps) => expireOffers(d) },
   'eta.sync-all': { every: '30 1 * * *', run: (d: Deps) => syncAllEta(d) },
+  'factoring.daily': { every: '30 6 * * *', run: (d: Deps) => factoringDailyRun(d) },                         // 06:30 Cairo, after the ETA sync
   'credit.reviews-due': { every: '5 7 * * *', run: (d: Deps) => checkReviewsDue(d) },                          // 07:05 Cairo
   'payout-verifications.send': { every: '*/30 8-17 * * 0-4', run: (d: Deps) => sendPayoutVerifications(d) },   // Cairo banking hours, Sun–Thu   // 01:30 Cairo, after the ETA's daily cut
 } as const;

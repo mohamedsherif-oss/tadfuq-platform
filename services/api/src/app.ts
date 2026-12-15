@@ -2,6 +2,8 @@ import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { z, ZodError } from 'zod';
 import type { CreditBureau } from './adapters/bureau.js';
 import type { UserDirectory } from './adapters/directory.js';
+import type { ESignatureProvider } from './adapters/esign.js';
+import type { CreditInsurer } from './adapters/insurance.js';
 import type { EtaClient } from './adapters/eta.js';
 import type { ForecastClient } from './adapters/forecast.js';
 import type { FactoringRegistry } from './adapters/fra-registry.js';
@@ -25,7 +27,9 @@ import { ApprovalService } from './modules/approvals/approval-service.js';
 import { OnboardingService, type OwnerInput } from './modules/onboarding/onboarding-service.js';
 import { CashflowService } from './modules/cashflow/cashflow-service.js';
 import { CreditReviewService, reviewView } from './modules/credit/credit-review-service.js';
+import type { AdvancePosition } from './modules/factoring/advance-account.js';
 import { FactoringService } from './modules/factoring/factoring-service.js';
+import { OperationsService } from './modules/factoring/operations-service.js';
 import { InvoiceService } from './modules/invoices/invoice-service.js';
 import { SupplierPaymentService } from './modules/payments/supplier-payment-service.js';
 import { SmeService } from './modules/smes/sme-service.js';
@@ -46,6 +50,8 @@ export interface Deps {
   directory: UserDirectory;
   storage: DocumentStorage;
   bureau: CreditBureau;
+  esign: ESignatureProvider;
+  insurer: CreditInsurer;
   /** Injected clock so tests and demos can fix "today". */
   today: () => string;
   close: () => Promise<void>;
@@ -65,6 +71,7 @@ export function buildApp(deps: Deps): FastifyInstance {
   const app = Fastify({ logger: deps.config.env !== 'test', trustProxy: true, bodyLimit: 24 * 1024 * 1024 });
   const credit = deps.config.credit;
   const LINE = 'BANK-LINE-1';
+  const COLLECTION_ACCOUNT = 'TADFUQ-COLLECTION-1';
 
   // Commands like /accept carry no body; accept an empty JSON body instead of failing.
   app.removeContentTypeParser('application/json');
@@ -75,7 +82,7 @@ export function buildApp(deps: Deps): FastifyInstance {
 
   const smes = new SmeService(deps.store);
   const invoices = new InvoiceService(deps.store, deps.eta);
-  const factoring = new FactoringService(deps.store, invoices, deps.registry, deps.loanCore, deps.payments, credit, LINE, deps.bureau);
+  const factoring = new FactoringService(deps.store, invoices, deps.registry, deps.loanCore, deps.payments, credit, LINE, deps.bureau, deps.esign);
   const supplierPayments = new SupplierPaymentService(deps.store, deps.payments, deps.screening, deps.registry, deps.loanCore, credit, deps.config.payments, LINE);
   const cashflow = new CashflowService(deps.store, deps.forecast);
   const stepUp = new StepUpService(deps.kv, deps.store, deps.sms, deps.identity);
@@ -84,6 +91,11 @@ export function buildApp(deps: Deps): FastifyInstance {
     store: deps.store, kv: deps.kv, eta: deps.eta, invoices, directory: deps.directory, identity: deps.identity,
     payments: deps.payments, sms: deps.sms, storage: deps.storage, cipher: new FieldCipher(deps.config.fieldKey),
     policy: deps.config.onboarding, today: deps.today,
+  });
+  const ops = new OperationsService({
+    store: deps.store, approvals, loanCore: deps.loanCore, payments: deps.payments, registry: deps.registry, insurer: deps.insurer,
+    policy: credit, creditLineId: LINE, collectionAccount: COLLECTION_ACCOUNT, today: deps.today,
+    notify: (smeId, en, ar) => onboarding.notifyCompany(smeId, en, ar),
   });
   const reviews = new CreditReviewService({
     store: deps.store, kv: deps.kv, bureau: deps.bureau, storage: deps.storage, approvals, credit, onboarding: deps.config.onboarding,
@@ -405,11 +417,9 @@ export function buildApp(deps: Deps): FastifyInstance {
   app.post('/invoices/:invoiceId/paid', async (req) => {
     authorize(req, 'repayment.record');
     const { paidAt } = z.object({ paidAt: isoDay }).parse(req.body);
-    const inv = await invoices.markPaid((req.params as { invoiceId: string }).invoiceId, paidAt, actor(req));
-    for (const r of await deps.store.factoring.byInvoice(inv.id)) {
-      await factoring.settleIfPaid(r.id, actor(req));
-    }
-    return inv;
+    // Records that the buyer paid the invoice (for its payment record). Advances are repaid
+    // only by money matched on the collection account (/collections).
+    return invoices.markPaid((req.params as { invoiceId: string }).invoiceId, paidAt, actor(req));
   });
 
   // --- Credit & factoring ---------------------------------------------------------------
@@ -428,17 +438,73 @@ export function buildApp(deps: Deps): FastifyInstance {
     });
   });
 
+  /** Signing, step 1: the agreement's terms and hash; the e-signature provider texts the signer a code. */
+  app.post('/factoring/:requestId/sign/start', async (req) => {
+    const id = (req.params as { requestId: string }).requestId;
+    const fr = await factoring.get(id);
+    const p = authorize(req, 'financing.sign', fr.smeId);
+    return factoring.startSigning(id, { subject: p.subject, phone: p.phone, name: p.name });
+  });
+
+  /** Signing, step 2: the code signs the agreement; invoices are frozen on the FRA registry; the advance joins the next payout batch. */
   app.post('/factoring/:requestId/accept', { config: { idempotent: true } }, async (req) => {
     const id = (req.params as { requestId: string }).requestId;
     const fr = await factoring.get(id);
-    authorize(req, 'financing.sign', fr.smeId);
-    return viewRequest(await withLock(deps.kv, `factoring:${id}`, 120, () => factoring.accept(id, deps.today(), actor(req))));
+    const p = authorize(req, 'financing.sign', fr.smeId);
+    const body = z.object({ sessionId: z.string().min(1), code: z.string().regex(/^\d{4,8}$/) }).parse(req.body);
+    return viewRequest(await withLock(deps.kv, `factoring:${id}`, 120, () => factoring.accept(id, deps.today(), p, body.sessionId, body.code)));
   });
 
   app.get('/factoring/:requestId', async (req) => {
     const fr = await factoring.get((req.params as { requestId: string }).requestId);
     authorize(req, 'financing.read', fr.smeId);
-    return viewRequest(fr);
+    return { ...viewRequest(fr), position: viewPosition(await ops.positionOf(fr)) };
+  });
+
+  app.get('/smes/:smeId/advances', async (req) => {
+    const sme = await smeFor(req, 'financing.read');
+    const list = (await deps.store.factoring.bySme(sme.id)).filter((r) => !['offered', 'expired', 'cancelled', 'declined'].includes(r.status));
+    return Promise.all(list.map(async (r) => ({ ...viewRequest(r), position: viewPosition(await ops.positionOf(r), false) })));
+  });
+
+  // --- Factoring operations: payouts, collections, write-off (step 6) ---------------------------------------
+  app.post('/payout-batches', { config: { idempotent: true } }, async (req, reply) => {
+    const p = authorize(req, 'payouts.prepare');
+    const { batch, approval } = await withLock(deps.kv, 'payout-batch', 120, () => ops.prepareBatch(p));
+    return reply.status(201).send({ ...batch, total: toEgp(batch.totalPiastres), approvalId: approval.id });
+  });
+
+  app.get('/payout-batches', async (req) => {
+    authorize(req, 'advances.read');
+    return (await deps.store.payoutBatches.all()).map((b) => ({ ...b, total: toEgp(b.totalPiastres) }));
+  });
+
+  app.post('/collections/import', async (req) => {
+    const p = authorize(req, 'collections.import');
+    const body = z.object({
+      csvBase64: z.string().max(8_000_000).optional(),
+      lines: z.array(z.object({ bankRef: z.string().min(1), valueDate: isoDay, amount: egp, narrative: z.string(), payerName: z.string().optional() })).max(5000).optional(),
+    }).parse(req.body);
+    const lines = body.csvBase64 ? OperationsService.parseCollectionCsv(Buffer.from(body.csvBase64, 'base64').toString('utf8'))
+      : (body.lines ?? []).map((l) => ({ ...l, amountPiastres: Math.round(l.amount * 100) }));
+    return withLock(deps.kv, 'collections-import', 300, () => ops.importLines(lines, p));
+  });
+
+  app.get('/collections/unmatched', async (req) => {
+    authorize(req, 'advances.read');
+    return (await deps.store.bankTransactions.byStatus('unmatched')).map((t) => ({ ...t, amount: toEgp(t.amountPiastres) }));
+  });
+
+  app.post('/collections/:transactionId/match', async (req, reply) => {
+    const p = authorize(req, 'collections.match');
+    const body = z.object({ requestId: z.string(), note: z.string().min(5).max(500) }).parse(req.body);
+    return reply.status(202).send(await ops.proposeMatch((req.params as { transactionId: string }).transactionId, body.requestId, body.note, p));
+  });
+
+  app.post('/factoring/:requestId/write-off', async (req, reply) => {
+    const p = authorize(req, 'writeoff.propose');
+    const { reason } = z.object({ reason: z.string().min(10).max(2000) }).parse(req.body);
+    return reply.status(202).send(await ops.proposeWriteOff((req.params as { requestId: string }).requestId, reason, p));
   });
 
   // --- Supplier payments ------------------------------------------------------------------
@@ -499,4 +565,12 @@ const viewAssessment = <T extends { advancePiastres: number; discountPiastres: n
 const viewRequest = <T extends { advancePiastres: number; discountPiastres: number; feePiastres: number }>(r: T) => ({
   ...r, advance: toEgp(r.advancePiastres), discount: toEgp(r.discountPiastres), fee: toEgp(r.feePiastres),
   payout: toEgp(r.advancePiastres - r.discountPiastres - r.feePiastres),
+});
+
+const viewPosition = (p: AdvancePosition & { ledger: unknown[] }, withLedger = true) => ({
+  advance: toEgp(p.advancePiastres), principalOutstanding: toEgp(p.principalOutstandingPiastres),
+  lateInterestOutstanding: toEgp(p.interestOutstandingPiastres), totalDue: toEgp(p.totalDuePiastres),
+  repaid: toEgp(p.principalRepaidPiastres), writtenOff: toEgp(p.writtenOffPiastres), recovered: toEgp(p.recoveredPiastres),
+  rebateDue: toEgp(p.rebateDuePiastres), rebatesPaid: toEgp(p.rebatesPaidPiastres), dilution: toEgp(p.dilutionPiastres),
+  ...(withLedger ? { ledger: p.ledger } : {}),
 });

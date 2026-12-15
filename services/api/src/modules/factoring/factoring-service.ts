@@ -1,15 +1,19 @@
+import { createHash } from 'node:crypto';
 import type { CreditBureau } from '../../adapters/bureau.js';
+import type { ESignatureProvider, SignatureError } from '../../adapters/esign.js';
 import type { FactoringRegistry } from '../../adapters/fra-registry.js';
 import type { LoanCore } from '../../adapters/loan-core.js';
 import type { PaymentProvider } from '../../adapters/payments.js';
 import type { CreditPolicy } from '../../config/index.js';
 import type { CollectionRoute, Counterparty, CreditAssessment, FactoringRequest, Invoice, Sme } from '../../domain/types.js';
-import { conflict, notFound, unprocessable } from '../../lib/errors.js';
+import { AppError, conflict, notFound, unprocessable } from '../../lib/errors.js';
+import { canonical } from '../../repositories/store.js';
+import { requestReference } from '../../lib/reference.js';
 import type { Store } from '../../repositories/store.js';
 import { assessInvoice } from '../credit/scoring.js';
 import type { InvoiceService } from '../invoices/invoice-service.js';
 
-const ACTIVE: FactoringRequest['status'][] = ['accepted', 'disbursed'];
+const ACTIVE: FactoringRequest['status'][] = ['accepted', 'in_batch', 'disbursed', 'defaulted'];
 
 export interface OfferResult {
   request?: FactoringRequest;
@@ -32,6 +36,7 @@ export class FactoringService {
     private readonly policy: CreditPolicy,
     private readonly creditLineId: string,
     private readonly bureau?: CreditBureau,
+    private readonly esign?: ESignatureProvider,
   ) {}
 
   /** Advances outstanding for an SME, counted against its facility limit. */
@@ -126,14 +131,39 @@ export class FactoringService {
       discountPiastres: sum(ok.map((a) => a.discountPiastres)),
       feePiastres: sum(ok.map((a) => a.feePiastres)),
       offerExpiresAt: new Date(Date.now() + this.policy.offerValidityHours * 3_600_000).toISOString(),
-      registryFreezeRefs: [], collectionRoute: route, createdAt: new Date().toISOString(),
+      registryFreezeRefs: [], collectionRoute: route, reference: '', createdAt: new Date().toISOString(),
     };
+    request.reference = requestReference(request.id);
     await this.store.factoring.put(request);
     await this.store.audit.append({ actor, action: 'factoring.offered', entity: 'factoring_request', entityId: request.id, details: { advance: request.advancePiastres } });
     return { request, assessments, declined };
   }
 
-  async accept(requestId: string, today: string, actor: string): Promise<FactoringRequest> {
+  /**
+   * The signing step: builds the assignment agreement for this offer, fixes its
+   * hash, and asks the e-signature provider to send the signer a code.
+   */
+  async startSigning(requestId: string, signer: { subject: string; phone?: string; name?: string }) {
+    const req = await this.get(requestId);
+    if (req.status !== 'offered') throw conflict(`Request is ${req.status}, not offered`);
+    if (Date.parse(req.offerExpiresAt) < Date.now()) throw conflict('Offer has expired: request a new one');
+    if (!this.esign) throw new Error('No e-signature provider configured');
+    if (!signer.phone) throw unprocessable('Your account has no verified mobile number to receive the signing code');
+    const sme = (await this.store.smes.get(req.smeId))!;
+    const agreement = await this.agreementFor(req, sme);
+    const session = await this.esign.start({ signerId: signer.subject, signerPhone: signer.phone, signerName: signer.name ?? signer.subject,
+      documentHash: agreement.hash, title: `Assignment of receivables ${req.reference}` });
+    await this.store.audit.append({ actor: signer.subject, action: 'factoring.signing_started', entity: 'factoring_request', entityId: req.id,
+      details: { documentHash: agreement.hash, sessionId: session.sessionId } });
+    return { sessionId: session.sessionId, expiresAt: session.expiresAt, documentHash: agreement.hash, terms: agreement.terms };
+  }
+
+  /**
+   * Signed: verify the code with the provider, then check and freeze every
+   * invoice on the FRA registry (Decision 51 of 2026). The advance waits for
+   * the next payout batch, which two people approve.
+   */
+  async accept(requestId: string, today: string, signer: { subject: string }, sessionId: string, code: string): Promise<FactoringRequest> {
     const req = await this.get(requestId);
     if (req.status !== 'offered') throw conflict(`Request is ${req.status}, not offered`);
     if (Date.parse(req.offerExpiresAt) < Date.now()) {
@@ -142,9 +172,15 @@ export class FactoringService {
     }
     const sme = (await this.store.smes.get(req.smeId))!;
     if (!sme.payoutIban) throw unprocessable('SME has no payout account on file');
-    const invoices = (await Promise.all(req.invoiceIds.map((id) => this.store.invoices.get(id)))) as Invoice[];
+    const payout = (await this.store.payoutVerifications.bySme(sme.id))[0];
+    if (payout && payout.status !== 'verified') throw unprocessable('Confirm the test transfer to your payout account first');
+    const agreement = await this.agreementFor(req, sme);
+    let evidence;
+    try { evidence = await this.esign!.complete(sessionId, code); }
+    catch (e) { throw new AppError(422, (e as SignatureError).code ?? 'signature_failed', (e as Error).message); }
+    if (evidence.documentHash !== agreement.hash) throw conflict('The signed document does not match this offer. Start signing again');
 
-    // 1. Re-check and freeze every invoice on the FRA registry (mandatory before paying).
+    const invoices = (await Promise.all(req.invoiceIds.map((id) => this.store.invoices.get(id)))) as Invoice[];
     for (const inv of invoices) {
       if ((await this.registry.check(inv.etaUuid)).alreadyFinanced) {
         await this.releaseAll(req);
@@ -154,46 +190,39 @@ export class FactoringService {
       const { freezeRef } = await this.registry.freeze(inv.etaUuid, req.id, inv.dueDate);
       req.registryFreezeRefs.push(freezeRef);
     }
-
-    // 2. Book the contract in the loan-management core (system of record).
-    const maturity = invoices.map((i) => i.dueDate).sort().at(-1)!;
-    const { contractId } = await this.loanCore.book({
-      externalRef: req.id, smeId: sme.id, smeName: sme.legalName, product: 'factoring',
-      principalPiastres: req.advancePiastres, discountPiastres: req.discountPiastres, feePiastres: req.feePiastres,
-      disbursementDate: today, maturityDate: maturity,
-      collateral: invoices.map((i) => ({ etaInvoiceUuid: i.etaUuid, amountPiastres: i.totalPiastres })),
-    });
-    req.loanCoreRef = contractId;
+    req.agreement = { documentHash: agreement.hash, signatureRef: evidence.signatureRef, signedBy: signer.subject, signedAt: evidence.signedAt, version: this.policy.operations.agreementVersion };
+    req.dueDate = invoices.map((i) => i.dueDate).sort().at(-1)!;
     req.status = 'accepted';
     await this.store.factoring.put(req);
-
-    // 3. Pay the SME from the bank line: advance minus discount and fee.
-    const payout = req.advancePiastres - req.discountPiastres - req.feePiastres;
-    const transfer = await this.payments.submitTransfer({
-      reference: `FAC-${req.id}`, debit: { kind: 'tadfuq_credit_line', lineId: this.creditLineId },
-      creditIban: sme.payoutIban, beneficiaryName: sme.legalName, amountPiastres: payout,
-      narrative: `Tadfuq factoring advance ${req.id.slice(0, 8)}`, executionDate: today,
-    });
-    if (transfer.status !== 'accepted') throw conflict(`Payout rejected by bank: ${transfer.reason ?? 'unknown'}`);
-    req.disbursementRef = transfer.providerRef;
-    req.status = 'disbursed';
-    await this.store.factoring.put(req);
-    await this.store.audit.append({ actor, action: 'factoring.disbursed', entity: 'factoring_request', entityId: req.id, details: { payout, contractId, providerRef: transfer.providerRef } });
+    await this.store.audit.append({ actor: signer.subject, action: 'factoring.signed', entity: 'factoring_request', entityId: req.id,
+      details: { signatureRef: evidence.signatureRef, documentHash: agreement.hash, freezeRefs: req.registryFreezeRefs, dueDate: req.dueDate, today } });
     return req;
   }
 
-  /** When every financed invoice is paid by the buyer, close the request and release the freezes. */
-  async settleIfPaid(requestId: string, actor: string): Promise<FactoringRequest> {
-    const req = await this.get(requestId);
-    if (req.status !== 'disbursed') return req;
-    const invoices = await Promise.all(req.invoiceIds.map((id) => this.store.invoices.get(id)));
-    if (invoices.every((i) => i?.paidAt)) {
-      await this.releaseAll(req);
-      req.status = 'settled';
-      await this.store.factoring.put(req);
-      await this.store.audit.append({ actor, action: 'factoring.settled', entity: 'factoring_request', entityId: req.id, details: {} });
-    }
-    return req;
+  /** The assignment agreement's terms and their hash: what the signer sees and signs. */
+  async agreementFor(req: FactoringRequest, sme: Sme) {
+    const invoices = (await Promise.all(req.invoiceIds.map((id) => this.store.invoices.get(id)))) as Invoice[];
+    const buyers = new Map<string, string>();
+    for (const i of invoices) buyers.set(i.counterpartyId, (await this.store.counterparties.get(i.counterpartyId))?.legalName ?? '');
+    const terms = {
+      version: this.policy.operations.agreementVersion,
+      reference: req.reference,
+      assignor: { name: sme.legalName, taxRegistrationNo: sme.taxRegistrationNo },
+      assignee: 'Tadfuq',
+      invoices: invoices.map((i) => ({ etaUuid: i.etaUuid, internalId: i.internalId, buyer: buyers.get(i.counterpartyId), amountPiastres: i.totalPiastres, dueDate: i.dueDate })),
+      advancePiastres: req.advancePiastres,
+      discountPiastres: req.discountPiastres,
+      feePiastres: req.feePiastres,
+      payoutPiastres: req.advancePiastres - req.discountPiastres - req.feePiastres,
+      payoutIbanLast4: sme.payoutIban?.slice(-4),
+      repaymentDue: invoices.map((i) => i.dueDate).sort().at(-1),
+      collectionRoute: req.collectionRoute,
+      recourse: true,
+      lateInterestMonthlyBps: this.policy.lateInterestMonthlyBps,
+      dilution: `Credit notes on these invoices are repaid within ${this.policy.operations.dilutionRepayBusinessDays} business days`,
+      default: `${this.policy.operations.defaultDaysPastDue} days past due is a default: other advances become due and new financing stops`,
+    };
+    return { terms, hash: createHash('sha256').update(JSON.stringify(canonical(terms))).digest('hex') };
   }
 
   async get(requestId: string): Promise<FactoringRequest> {

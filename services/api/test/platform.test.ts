@@ -9,7 +9,9 @@ import { makeEgyptianIban } from '../src/lib/iban.js';
 import { expireOffers } from '../src/jobs/handlers.js';
 import { MemoryKeyValue, rateLimit, withLock } from '../src/infra/kv.js';
 import { FieldCipher, DEV_ONLY_KEY } from '../src/lib/secrets.js';
-import { byInternalId, cust, setup, staff } from './helpers.js';
+import { randomUUID } from 'node:crypto';
+import type { MockESignature } from '../src/adapters/esign.js';
+import { byInternalId, cust, payOutBatch, setup, staff } from './helpers.js';
 
 describe('authorisation', () => {
   it('lets only company users act on their own company', async () => {
@@ -25,8 +27,8 @@ describe('authorisation', () => {
     const inv = await byInternalId(deps, smeId, 'INV-2026-101');
     const { offer } = (await app.inject({ method: 'POST', url: `/smes/${smeId}/factoring/offers`, headers: cust(smeId), payload: { invoiceIds: [inv.id] } })).json();
     // A viewer can't sign, and staff never sign on a customer's behalf.
-    expect((await app.inject({ method: 'POST', url: `/factoring/${offer.id}/accept`, headers: cust(smeId, 'v@sme.test', 'viewer') })).statusCode).toBe(403);
-    expect((await app.inject({ method: 'POST', url: `/factoring/${offer.id}/accept`, headers: { ...staff(), 'idempotency-key': 'k-12345678' } })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'POST', url: `/factoring/${offer.id}/sign/start`, headers: cust(smeId, 'v@sme.test', 'viewer') })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'POST', url: `/factoring/${offer.id}/sign/start`, headers: staff() })).statusCode).toBe(403);
     // Customers can't read the audit log; operations staff can't record repayments.
     expect((await app.inject({ method: 'GET', url: '/audit', headers: cust(smeId) })).statusCode).toBe(403);
     expect((await app.inject({ method: 'POST', url: `/invoices/${inv.id}/paid`, headers: staff('ops@t', 'operations'), payload: { paidAt: '2027-01-01' } })).statusCode).toBe(403);
@@ -115,17 +117,22 @@ describe('maker-checker', () => {
 });
 
 describe('idempotency and locks on money moves', () => {
-  it('replays a retried accept instead of paying twice', async () => {
+  it('replays a retried signing instead of signing twice, and a batch is never paid twice', async () => {
     const { app, deps, smeId } = await setup();
     const inv = await byInternalId(deps, smeId, 'INV-2026-101');
     const { offer } = (await app.inject({ method: 'POST', url: `/smes/${smeId}/factoring/offers`, headers: cust(smeId), payload: { invoiceIds: [inv.id] } })).json();
     const h = { ...cust(smeId, 'sig@sme.test', 'signatory'), 'idempotency-key': 'accept-once-123' };
-    const first = await app.inject({ method: 'POST', url: `/factoring/${offer.id}/accept`, headers: h });
-    const retry = await app.inject({ method: 'POST', url: `/factoring/${offer.id}/accept`, headers: h });
+    const { sessionId } = (await app.inject({ method: 'POST', url: `/factoring/${offer.id}/sign/start`, headers: h })).json();
+    const code = (deps.esign as MockESignature).lastCode;
+    const first = await app.inject({ method: 'POST', url: `/factoring/${offer.id}/accept`, headers: h, payload: { sessionId, code } });
+    const retry = await app.inject({ method: 'POST', url: `/factoring/${offer.id}/accept`, headers: h, payload: { sessionId, code } });
     expect(first.statusCode).toBe(200);
-    expect(retry.statusCode).toBe(200);
     expect(retry.headers['idempotent-replay']).toBe('true');
-    expect(retry.json().disbursementRef).toBe(first.json().disbursementRef);
+    expect(retry.json().agreement.signatureRef).toBe(first.json().agreement.signatureRef);
+    const batch = await payOutBatch(app);
+    // Approving the same batch again is refused; nothing is left for a new batch.
+    expect((await app.inject({ method: 'POST', url: `/approvals/${batch.approvalId}/decide`, headers: staff('finance3@t', 'finance'), payload: { decision: 'approve' } })).statusCode).toBe(409);
+    expect((await app.inject({ method: 'POST', url: '/payout-batches', headers: { ...staff('finance1@t', 'finance'), 'idempotency-key': randomUUID() } })).statusCode).toBe(409);
     expect((deps.payments as MockPaymentProvider).submitted).toHaveLength(1);
   });
 

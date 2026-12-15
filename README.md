@@ -43,7 +43,7 @@ docker compose up --build    # API :3000, worker, forecast :8000, PostgreSQL :54
 **Running the tests.**
 
 ```bash
-cd services/api && npm test          # 60 tests, in-memory (PostgreSQL- and Keycloak-only ones skip)
+cd services/api && npm test          # 69 tests, in-memory (PostgreSQL- and Keycloak-only ones skip)
 cd services/api && npm run test:pg   # the same tests on PostgreSQL + Redis
 cd services/forecast && pytest       # 5 tests: delay learning, gap detection, API
 ```
@@ -103,6 +103,12 @@ Money-moving calls (`/factoring/:id/accept`, supplier payments) need an `Idempot
 | POST | `/credit-reviews/:id/propose` | Officer proposes approve (with limit) or decline; the head of credit decides at `/approvals/:id/decide` |
 | GET | `/credit/reviews-due` | Facilities whose annual review is due or overdue |
 | GET | `/smes/:id/facility` | Customer: limit, used, available, review date |
+| POST | `/factoring/:id/sign/start`, `/factoring/:id/accept` | Customer signs: agreement terms + hash and a code from the e-signature provider; then the code (invoices frozen, advance queued) |
+| GET | `/factoring/:id`, `/smes/:id/advances` | An advance with its position (due, repaid, late interest, rebate) and ledger |
+| POST / GET | `/payout-batches` | Finance prepares a batch of signed advances and rebates; a second person approves at `/approvals/:id/decide` |
+| POST | `/collections/import` | Lines from the collection account (JSON or the bank's CSV); matched automatically where possible |
+| GET / POST | `/collections/unmatched`, `/collections/:id/match` | Lines to match by hand (a second person approves) |
+| POST | `/factoring/:id/write-off` | Propose a write-off of a defaulted advance (head of credit approves) |
 | POST | `/auth/step-up/start`, `/auth/step-up/verify` | Customer second sign-in step: SMS code + location or selfie (FRA Decision 140) |
 | GET | `/me/sign-ins` | My recent sign-ins (time, method, factors, network, location) |
 | POST | `/smes/:id/payout-account` | Staff propose a new payout account (needs a second person) |

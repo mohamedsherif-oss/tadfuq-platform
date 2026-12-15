@@ -2,7 +2,7 @@ import pg from 'pg';
 import { describe, expect, it } from 'vitest';
 import { DEV_ONLY_KEY, FieldCipher } from '../src/lib/secrets.js';
 import { PgStore } from '../src/repositories/pg-store.js';
-import { byInternalId, cust, freshPgUrl, setup } from './helpers.js';
+import { byInternalId, cust, freshPgUrl, payOutBatch, setup, signOffer } from './helpers.js';
 import { migrate } from '../src/db/migrate.js';
 
 // Database-level guarantees. Run with TEST_DATABASE_URL set (CI does).
@@ -42,7 +42,8 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('PostgreSQL guarantees', () => {
 
     const inv = await byInternalId(deps, smeId, 'INV-2026-101');
     const { offer } = (await app.inject({ method: 'POST', url: `/smes/${smeId}/factoring/offers`, headers: cust(smeId), payload: { invoiceIds: [inv.id] } })).json();
-    await app.inject({ method: 'POST', url: `/factoring/${offer.id}/accept`, headers: cust(smeId) });
+    await signOffer(app, deps, smeId, offer.id);
+    await payOutBatch(app);
     const tape = (await db.query('SELECT * FROM loan_tape')).rows;
     expect(tape).toHaveLength(1);
     expect(tape[0]).toMatchObject({ request_id: offer.id, grade: 'A', collection_route: 'undisclosed', advance_piastres: offer.advancePiastres, days_past_due: 0 });

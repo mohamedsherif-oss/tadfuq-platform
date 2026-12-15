@@ -5,6 +5,7 @@ import type { CreditPolicy, PaymentPolicy } from '../../config/index.js';
 import type { FactoringRequest, Sme, SmeSupplier, SupplierPayment } from '../../domain/types.js';
 import { conflict, notFound, unprocessable } from '../../lib/errors.js';
 import { isValidEgyptianIban, normalizeIban } from '../../lib/iban.js';
+import { requestReference } from '../../lib/reference.js';
 import type { Store } from '../../repositories/store.js';
 import { assessSupplierFinance } from '../credit/scoring.js';
 
@@ -112,8 +113,9 @@ export class SupplierPaymentService {
       invoiceIds: [payable.id], assessmentIds: [],
       advancePiastres: input.amountPiastres, discountPiastres: r.discountPiastres, feePiastres: r.feePiastres,
       offerExpiresAt: new Date(Date.now() + this.creditPolicy.offerValidityHours * 3_600_000).toISOString(),
-      registryFreezeRefs: [], collectionRoute: 'undisclosed', createdAt: new Date().toISOString(),
+      registryFreezeRefs: [], collectionRoute: 'undisclosed', reference: '', createdAt: new Date().toISOString(),
     };
+    req.reference = requestReference(req.id);
     const { freezeRef } = await this.registry.freeze(payable.etaUuid, req.id, input.repaymentDate);
     req.registryFreezeRefs.push(freezeRef);
     const { contractId } = await this.loanCore.book({

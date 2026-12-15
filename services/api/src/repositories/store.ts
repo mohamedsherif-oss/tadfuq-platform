@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type {
-  Approval, AuditEntry, BureauReport, CompanyUser, Counterparty, CreditAssessment, CreditReview, FactoringRequest, Id, IdentityCheck, Invoice,
+  Approval, AuditEntry, BankTransaction, BureauReport, CompanyUser, LedgerEntry, PayoutBatch, Counterparty, CreditAssessment, CreditReview, FactoringRequest, Id, IdentityCheck, Invoice,
   PayoutVerification, SignInEvent, Sme, SmeDocument, SmeOwner, SmeSupplier, SupplierPayment,
 } from '../domain/types.js';
 
@@ -38,7 +38,11 @@ export interface Store {
     bySme(smeId: Id): Promise<FactoringRequest[]>;
     byStatus(statuses: FactoringRequest['status'][]): Promise<FactoringRequest[]>;
     byInvoice(invoiceId: Id): Promise<FactoringRequest[]>;
+    byReference(reference: string): Promise<FactoringRequest | undefined>;
   };
+  ledger: { append(e: LedgerEntry): Promise<boolean>; byRequest(requestId: Id): Promise<LedgerEntry[]> };
+  payoutBatches: Table<PayoutBatch>;
+  bankTransactions: Table<BankTransaction> & { byStatus(status: BankTransaction['status']): Promise<BankTransaction[]>; byRequest(requestId: Id): Promise<BankTransaction[]>; byBankRef(account: string, bankRef: string): Promise<BankTransaction | undefined> };
   suppliers: Table<SmeSupplier> & { bySme(smeId: Id): Promise<SmeSupplier[]> };
   supplierPayments: Table<SupplierPayment> & { bySme(smeId: Id): Promise<SupplierPayment[]> };
   approvals: Table<Approval> & { pending(): Promise<Approval[]> };
@@ -79,6 +83,7 @@ class MemFactoring extends MemTable<FactoringRequest> {
   async bySme(smeId: Id) { return this.where((r) => r.smeId === smeId); }
   async byStatus(s: FactoringRequest['status'][]) { return this.where((r) => s.includes(r.status)); }
   async byInvoice(invoiceId: Id) { return this.where((r) => r.invoiceIds.includes(invoiceId)); }
+  async byReference(reference: string) { return this.where((r) => r.reference === reference)[0]; }
 }
 class MemBySme<T extends { id: Id; smeId: Id }> extends MemTable<T> {
   async bySme(smeId: Id) { return this.where((r) => r.smeId === smeId); }
@@ -109,6 +114,11 @@ class MemOwners extends MemTable<SmeOwner> {
     for (const o of owners) await this.put(o);
   }
 }
+class MemBankTransactions extends MemTable<BankTransaction> {
+  async byStatus(status: BankTransaction['status']) { return this.where((t) => t.status === status); }
+  async byRequest(requestId: Id) { return this.where((t) => t.matchedRequestId === requestId); }
+  async byBankRef(account: string, bankRef: string) { return this.where((t) => t.account === account && t.bankRef === bankRef)[0]; }
+}
 class MemApprovals extends MemTable<Approval> {
   async pending() { return this.where((a) => a.status === 'pending'); }
 }
@@ -132,6 +142,21 @@ export function createInMemoryStore(): Store {
     suppliers: new MemBySme<SmeSupplier>(),
     supplierPayments: new MemBySme<SupplierPayment>(),
     approvals: new MemApprovals(),
+    payoutBatches: new MemTable<PayoutBatch>(),
+    bankTransactions: new MemBankTransactions(),
+    ledger: (() => {
+      const rows: LedgerEntry[] = [];
+      return {
+        // Same uniqueness as the database: one late-interest entry per day, one dilution entry per credit note.
+        append: async (e: LedgerEntry) => {
+          const dup = rows.some((r) => r.requestId === e.requestId && r.kind === e.kind
+            && ((e.kind === 'late_interest' && r.valueDate === e.valueDate) || (e.kind === 'dilution' && r.ref === e.ref)));
+          if (dup) return false;
+          rows.push(structuredClone(e)); return true;
+        },
+        byRequest: async (id: Id) => rows.filter((r) => r.requestId === id).map((r) => structuredClone(r)),
+      };
+    })(),
     creditReviews: new MemNewestFirst<CreditReview>(),
     bureauReports: (() => {
       const rows: BureauReport[] = [];

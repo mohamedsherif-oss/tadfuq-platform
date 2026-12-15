@@ -45,6 +45,15 @@ export const PERMISSIONS = {
   'financing.sign': { staff: [], customer: ['owner', 'signatory'] },
   'financing.read': { staff: FIN_STAFF, customer: ['owner', 'signatory', 'finance_manager', 'viewer'] },
   'repayment.record': { staff: ['admin', 'finance'], customer: [] },
+  // Factoring operations (step 6)
+  'advances.read': { staff: FIN_STAFF, customer: [] },
+  'payouts.prepare': { staff: ['admin', 'finance'], customer: [] },
+  'payouts.approve': { staff: ['admin', 'finance', 'head_of_credit'], customer: [] },
+  'collections.import': { staff: ['admin', 'finance', 'operations'], customer: [] },
+  'collections.match': { staff: ['admin', 'finance', 'operations'], customer: [] },
+  'collections.approve': { staff: ['admin', 'finance'], customer: [] },
+  'writeoff.propose': { staff: ['admin', 'credit', 'head_of_credit', 'finance'], customer: [] },
+  'writeoff.approve': { staff: ['admin', 'head_of_credit'], customer: [] },
   // Supplier payments
   'suppliers.manage': { staff: [], customer: ['owner', 'finance_manager'] },
   'supplier_payments.create': { staff: [], customer: ['owner', 'signatory', 'finance_manager'] },

@@ -3,7 +3,7 @@ import type { InMemoryFactoringRegistry } from '../src/adapters/fra-registry.js'
 import type { MockLoanCore } from '../src/adapters/loan-core.js';
 import type { MockPaymentProvider } from '../src/adapters/payments.js';
 import { makeEgyptianIban } from '../src/lib/iban.js';
-import { byInternalId, cust, setup, staff, StubForecast } from './helpers.js';
+import { byInternalId, cust, payOutBatch, setup, signOffer, staff, StubForecast } from './helpers.js';
 
 describe('invoice & data hub', () => {
   it('pulls ETA documents, splits receivables from payables and sets due dates', async () => {
@@ -28,7 +28,7 @@ describe('invoice & data hub', () => {
 });
 
 describe('factoring flow', () => {
-  it('offers, accepts, freezes on the FRA registry, books and pays out', async () => {
+  it('offers, signs, freezes on the FRA registry, then books and pays out in an approved batch', async () => {
     const { app, deps, smeId } = await setup();
     const invs = await Promise.all(['INV-2026-101', 'INV-2026-102', 'INV-2026-103'].map((n) => byInternalId(deps, smeId, n)));
     const ids = invs.map((i) => i.id);
@@ -46,11 +46,19 @@ describe('factoring flow', () => {
     expect(hyper.advance).toBe(387_000);                       // 90% advance
     expect(offer.invoiceIds).toHaveLength(2);
 
-    const acceptRes = await app.inject({ method: 'POST', url: `/factoring/${offer.id}/accept`, headers: cust(smeId, 'signatory@sme.test', 'signatory') });
+    const acceptRes = await signOffer(app, deps, smeId, offer.id);
     expect(acceptRes.statusCode).toBe(200);
-    const done = acceptRes.json();
+    const signed = acceptRes.json();
+    expect(signed.status).toBe('accepted');
+    expect(signed.registryFreezeRefs).toHaveLength(2);
+    expect(signed.agreement).toMatchObject({ signedBy: 'signatory@sme.test', version: 'assignment-v1' });
+    expect((deps.payments as MockPaymentProvider).submitted).toHaveLength(0);     // nothing paid before the batch is approved
+
+    const batch = await payOutBatch(app);
+    expect(batch.items).toHaveLength(1);
+    const done = (await app.inject({ method: 'GET', url: `/factoring/${offer.id}`, headers: cust(smeId) })).json();
     expect(done.status).toBe('disbursed');
-    expect(done.registryFreezeRefs).toHaveLength(2);
+    expect(done.position).toMatchObject({ advance: offer.advancePiastres / 100, totalDue: offer.advancePiastres / 100 });
     expect((deps.loanCore as MockLoanCore).booked[0].principalPiastres).toBe(offer.advancePiastres);
     const transfer = (deps.payments as MockPaymentProvider).submitted[0];
     expect(transfer.debit).toEqual({ kind: 'tadfuq_credit_line', lineId: 'BANK-LINE-1' });
@@ -67,17 +75,20 @@ describe('factoring flow', () => {
     const inv = await byInternalId(deps, smeId, 'INV-2026-101');
     const { offer } = (await app.inject({ method: 'POST', url: `/smes/${smeId}/factoring/offers`, headers: cust(smeId), payload: { invoiceIds: [inv.id] } })).json();
     (deps.registry as InMemoryFactoringRegistry).markFinancedElsewhere(inv.etaUuid);
-    const res = await app.inject({ method: 'POST', url: `/factoring/${offer.id}/accept`, headers: cust(smeId, 'signatory@sme.test', 'signatory') });
+    const res = await signOffer(app, deps, smeId, offer.id);
     expect(res.statusCode).toBe(409);
     expect((deps.payments as MockPaymentProvider).submitted).toHaveLength(0);
   });
 
-  it('settles and releases the registry freeze when the buyer pays', async () => {
+  it('settles and releases the registry freeze when the repayment reaches the collection account', async () => {
     const { app, deps, smeId } = await setup();
     const inv = await byInternalId(deps, smeId, 'INV-2026-101');
     const { offer } = (await app.inject({ method: 'POST', url: `/smes/${smeId}/factoring/offers`, headers: cust(smeId), payload: { invoiceIds: [inv.id] } })).json();
-    await app.inject({ method: 'POST', url: `/factoring/${offer.id}/accept`, headers: cust(smeId, 'signatory@sme.test', 'signatory') });
-    await app.inject({ method: 'POST', url: `/invoices/${inv.id}/paid`, headers: staff('finance@tadfuq.test', 'finance'), payload: { paidAt: '2027-01-07' } });
+    await signOffer(app, deps, smeId, offer.id);
+    await payOutBatch(app);
+    const imp = await app.inject({ method: 'POST', url: '/collections/import', headers: staff('finance@tadfuq.test', 'finance'),
+      payload: { lines: [{ bankRef: 'B-1', valueDate: '2027-01-07', amount: offer.advancePiastres / 100, narrative: `Repayment ${offer.reference}` }] } });
+    expect(imp.json()).toEqual({ imported: 1, matched: 1, unmatched: 0 });
     expect((await app.inject({ method: 'GET', url: `/factoring/${offer.id}`, headers: cust(smeId) })).json().status).toBe('settled');
     expect((await deps.registry.check(inv.etaUuid)).alreadyFinanced).toBe(false);
   });

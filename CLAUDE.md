@@ -9,17 +9,20 @@ Founders: Bassel Rahmy (CEO), Waleid Gamal Eldien (Chairman), Mohamed Sherif Abd
 ```
 services/api/       TypeScript, Node 22, Fastify 5, Zod. Domain logic and HTTP API
   src/adapters/     ETA, FRA registry, loan core (Fineract + mock), payments, forecast, SMS (Cequens), eKYC (ID check, face match),
-                    user directory (Keycloak admin), document storage (encrypted), credit bureau (I-Score, mock until contract)
+                    user directory (Keycloak admin), document storage (encrypted), credit bureau (I-Score, mock until contract),
+                    e-signature (Valify/Digified, mock), credit insurer (mock)
   src/auth/         Keycloak token checks, roles → permissions, FRA 140 second step (SMS + location / selfie)
   src/infra/        Redis key-value: idempotency keys, locks, rate limits
   src/modules/      smes, onboarding (sign-up, application, documents, owners, identity, test transfer, team), invoices,
-                    credit (invoice scoring, company reviews), factoring, payments, cashflow, approvals (maker-checker)
+                    credit (invoice scoring, company reviews), factoring (offers, signing; operations: payout batches,
+                    collections and matching, late interest, dilution, default, write-off; advance-account.ts = the money
+                    position of an advance from its ledger), payments, cashflow, approvals (maker-checker)
   src/repositories/ Store interface (async): PostgreSQL (pg-store.ts) and in-memory (tests)
   src/jobs/         background jobs; src/worker.ts runs them on BullMQ
   src/db/migrate.ts applies db/migrations in order, refuses edited migrations
   test/             vitest: unit, API flows, platform (auth, idempotency, Fineract), PostgreSQL guarantees
 services/forecast/  Python, FastAPI, NumPy. Monte Carlo cash-flow forecast (model "mc-delay-v0.1")
-db/migrations/      PostgreSQL schema (001_init, 002_foundation, 003_onboarding, 004_credit). Never edit one that has run: add a new file
+db/migrations/      PostgreSQL schema (001_init, 002_foundation, 003_onboarding, 004_credit, 005_factoring_core). Never edit one that has run: add a new file
 infra/keycloak/     the two realms (tadfuq-customers, tadfuq-staff), imported on start
 infra/fineract/     one-time product and charge set-up
 docs/               CONTEXT.md (background and decisions)
@@ -29,7 +32,7 @@ docs/               CONTEXT.md (background and decisions)
 
 ```bash
 cd services/api && npm install && npm run dev      # seeds demo SME "Nile Snacks Co."; in-memory unless DATABASE_URL is set
-cd services/api && npm test && npm run typecheck   # 60 tests, in-memory (PostgreSQL- and Keycloak-only ones skip)
+cd services/api && npm test && npm run typecheck   # 69 tests, in-memory (PostgreSQL- and Keycloak-only ones skip)
 TEST_KEYCLOAK_URL=http://localhost:8080 npm test   # adds the live Keycloak directory test
 cd services/api && npm run test:pg                 # same tests on PostgreSQL + Redis (local servers)
 cd services/api && npm run migrate                 # apply migrations to DATABASE_URL
@@ -52,6 +55,8 @@ Run the tests (in-memory and `test:pg`) and the typecheck before every commit. A
 - **Company access and roles live in Tadfuq's database** (`company_users`: owner, signatory, finance_manager, viewer, per company), not in Keycloak. Customers' `authorize(req, perm, smeId)` checks the role in that company. Invitations are by mobile number and are claimed when that verified number signs in.
 - **Authentication:** Keycloak, two realms. Customers: password + a second step (passkey/"this phone" in Keycloak, or the API's SMS code + location or selfie). Staff: password + authenticator app, enforced by the realm. `AUTH_MODE=dev` header auth exists for development and tests only and is refused in production. Permissions live in `src/auth/permissions.ts`; check them on every route with `authorize()`.
 - **Secrets at rest are encrypted** (ETA credentials: AES-256-GCM, `FIELD_ENCRYPTION_KEY`). Never log OTPs, passwords or full IBANs.
+- **Advances move only through the ledger.** Every money event on an advance is a `request_ledger` row (advance, late interest, dilution, repayments, rebate, write-off, recovery); balances are computed (`advance-account.ts`), never stored. Repayments pay late interest first, then the advance; anything beyond is a rebate owed to the SME, paid in the next batch.
+- **Payouts only in approved batches.** Signing freezes the invoices and queues the advance; finance prepares a batch and a second person approves it before anything is booked or paid. Money in is matched on the collection account by the TQ- reference or invoice number; manual matches need two people.
 - **FRA registry before payout.** An invoice must be checked and frozen on the FRA/e-finance factoring registry before any payout, and released at settlement (FRA Decision 51 of 2026).
 - **Explainable credit.** Every assessment stores its score breakdown, grade, reasons and the credit-policy version used.
 - **Data stays in Egypt** (FRA Decree 139). No SaaS or service that stores customer data outside Egypt. Production target: Huawei Cloud Cairo.
@@ -87,12 +92,12 @@ These are planning assumptions; the head of credit will own them.
 ## Where things stand and what's next
 
 Done: starter codebase, clickable demo, demo video, design docs (links in `docs/CONTEXT.md`).
+Done 15 Dec 2026, step 6 (factoring core): signing (assignment agreement terms + hash, e-signature code, FRA freeze), payout batches with maker-checker (booking in the loan core, transfer, credit-insurance cover, SMS), collection account import (lines or CSV) with automatic matching by TQ- reference or invoice number and two-person manual matching, allocation (late interest first), settlement releases the registry and marks the buyer's invoices paid on routes where the buyer paid Tadfuq, rebates in the next batch, daily run (dilution from new credit notes due in 5 Egyptian business days, late interest 3%/month per day, default at 90 days with acceleration of other advances, facility suspended, insurance claim, buyer notice flagged), write-off with maker-checker (Decision 137) and recoveries. Notices of assignment are flagged (`noticeDue`) and sent in step 7.
 Done 15 Dec 2026, step 5 (credit engine v2): company credit reviews (initial and annual) gathering I-Score and bank statements (CSV analysed: inflows, balances, returned cheques, coverage of ETA turnover; PDFs flagged for the officer), seller score breakdown, hard stops and flags, officer proposes approve/decline with a limit, head of credit decides (maker-checker), facility with limit and review date, daily job for review notices and expiry, facility shown to customers, buyer bureau refresh, collection-route pricing (route 1: +10 points capped at 95%, lower margin, D allowed; D rate and margin discount are placeholders), terms 15–120 days, late interest 3%/month in policy.
 Done 15 Dec 2026, step 4 (onboarding): sign-up by SMS code (account created in Keycloak via the tadfuq-api-admin service account), ETA link with eligibility (≥ 6 months, ≥ EGP 5m) and proposed limit (25% of turnover, rounded down to EGP 50k), payout account + test transfer (LFV- code, < EGP 1, 5 attempts, 7 days; amount stored only hashed/encrypted), KYC documents (PDF/JPG/PNG ≤ 5 MB, type sniffed, commercial register ≤ 3 months, encrypted at rest, every view audited), owners (all shareholders, 100%, ID numbers encrypted), signatory eKYC (3 attempts / 24 h), submit → in_review, team invites and roles.
 Done 15 Dec 2026 (branch build/r0-foundation), build steps 0–3: PostgreSQL store and migrations, Redis (idempotency, locks, rate limits, BullMQ worker), Keycloak realms and token checks, roles and permissions, FRA 140 second step, maker-checker, hash-chained audit, Fineract adapter, CI.
 
 Build plan (one step at a time, tests and a commit at the end of each):
-6. Factoring core: both collection routes, 15–120-day terms, agreement + e-signature, payouts and batches (two people), repayments and bank matching, late interest, dilution, default, write-off, recoveries, credit insurance.
 7. Buyer Portal (route 1) and notices of assignment.
 8. Funding lines, concentration limits, Partner Bank Portal.
 9. Supplier payments and the cash-flow forecast in the portal.

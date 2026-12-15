@@ -89,8 +89,12 @@ export interface CreditAssessment {
   createdAt: string;
 }
 
+/**
+ * offered → accepted (agreement signed, invoices frozen on the FRA registry) → in_batch (in a payout batch)
+ * → disbursed → settled | defaulted → written_off. Also declined, expired, cancelled.
+ */
 export type FactoringStatus =
-  | 'offered' | 'accepted' | 'disbursed' | 'settled' | 'declined' | 'expired' | 'cancelled';
+  | 'offered' | 'accepted' | 'in_batch' | 'disbursed' | 'settled' | 'defaulted' | 'written_off' | 'declined' | 'expired' | 'cancelled';
 
 export interface FactoringRequest {
   id: Id;
@@ -107,7 +111,63 @@ export interface FactoringRequest {
   loanCoreRef?: string;
   disbursementRef?: string;
   collectionRoute: CollectionRoute;
+  /** TQ-XXXXXXXX: quoted on repayments so the bank line matches automatically. */
+  reference: string;
+  /** When the advance must be repaid: the latest invoice due date (brought forward on acceleration). */
+  dueDate?: string;
+  agreement?: { documentHash: string; signatureRef: string; signedBy: string; signedAt: string; version: string };
+  batchId?: string;
+  insurance?: { insurer: string; policyRef: string; coveredPiastres: number; premiumPiastres: number; claimRef?: string; claimStatus?: string };
+  /** The buyer must be sent a notice of assignment (route notified at payout; any route at default). Sent in step 7. */
+  noticeDue?: boolean;
+  acceleratedAt?: string;
+  defaultedAt?: string;
+  closedAt?: string;
   createdAt: string;
+}
+
+export type LedgerKind =
+  | 'advance' | 'late_interest' | 'dilution' | 'repayment_interest' | 'repayment_principal' | 'rebate' | 'write_off' | 'recovery';
+
+/** One money event on an advance. Balances are always sums of these. */
+export interface LedgerEntry {
+  id: Id;
+  requestId: Id;
+  kind: LedgerKind;
+  amountPiastres: number;
+  valueDate: string;
+  ref?: string;
+  note?: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface PayoutItem { kind: 'advance' | 'rebate'; requestId: Id; smeId: Id; iban: string; beneficiary: string; amountPiastres: number; providerRef?: string; status?: 'accepted' | 'rejected'; reason?: string }
+
+export interface PayoutBatch {
+  id: Id;
+  status: 'prepared' | 'approved' | 'sent' | 'rejected';
+  items: PayoutItem[];
+  totalPiastres: number;
+  approvalId?: string;
+  preparedBy: string;
+  preparedAt: string;
+  sentAt?: string;
+}
+
+export interface BankTransaction {
+  id: Id;
+  account: string;
+  bankRef: string;
+  valueDate: string;
+  amountPiastres: number;
+  narrative: string;
+  payerName?: string;
+  status: 'unmatched' | 'matched' | 'pending_approval' | 'refund_due' | 'ignored';
+  matchedRequestId?: Id;
+  matchMethod?: 'reference' | 'invoice' | 'manual';
+  importedBy: string;
+  importedAt: string;
 }
 
 export interface SmeSupplier {
@@ -177,7 +237,7 @@ export interface Approval {
 }
 export type ApprovalKind =
   | 'credit.approve' | 'credit.change_terms' | 'payout.approve' | 'payout_account.change'
-  | 'settings.change' | 'staff.change' | 'writeoff.approve' | 'report.approve' | 'aml.high_risk_decision';
+  | 'settings.change' | 'staff.change' | 'writeoff.approve' | 'report.approve' | 'aml.high_risk_decision' | 'payment.match';
 
 /** One sign-in or step-up attempt (FRA Decision 140 of 2023: time, device, network, location). */
 export interface SignInEvent {

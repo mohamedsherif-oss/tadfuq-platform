@@ -9,6 +9,8 @@ import { MockPaymentProvider, MockScreeningProvider } from '../src/adapters/paym
 import { MockSms } from '../src/adapters/sms.js';
 import { MockDirectory } from '../src/adapters/directory.js';
 import { MockBureau } from '../src/adapters/bureau.js';
+import { MockESignature } from '../src/adapters/esign.js';
+import { MockInsurer } from '../src/adapters/insurance.js';
 import { EncryptedStorage, MemoryStorage } from '../src/adapters/storage.js';
 import { buildApp, type Deps } from '../src/app.js';
 import { loadConfig } from '../src/config/index.js';
@@ -63,6 +65,7 @@ function withSearchPath(url: string, schema: string) {
 }
 
 export async function setup(opts: { seed?: boolean } = {}) {
+  const clock = { today: TODAY };                    // tests move time with clock.today
   let store: Store;
   if (PG_URL) store = PgStore.connect(await freshPgUrl(), new FieldCipher(DEV_ONLY_KEY), 4);
   else store = createInMemoryStore();
@@ -82,15 +85,17 @@ export async function setup(opts: { seed?: boolean } = {}) {
     identity: new MockIdentityProvider(),
     directory: new MockDirectory(),
     bureau: new MockBureau(),
+    esign: new MockESignature(),
+    insurer: new MockInsurer(),
     storage: new EncryptedStorage(new MemoryStorage(), new FieldCipher(DEV_ONLY_KEY)),
-    today: () => TODAY,
+    today: () => clock.today,
     close: async () => { await store.close(); await kv.close(); },
   };
   opened.push(deps);
   const smeId = opts.seed === false ? undefined : (await seedDemo(deps)).smeId;
   const app = buildApp(deps);
   await app.ready();
-  return { app, deps, smeId: smeId! };
+  return { app, deps, smeId: smeId!, clock };
 }
 
 export const byInternalId = async (deps: Deps, smeId: string, internalId: string) =>
@@ -98,9 +103,28 @@ export const byInternalId = async (deps: Deps, smeId: string, internalId: string
 
 /** A signed-in customer user of the SME (dev auth headers). Each call gets a fresh Idempotency-Key. */
 export const cust = (smeId: string, who = 'owner@sme.test', roles = 'owner', extra: Record<string, string> = {}) => ({
-  'content-type': 'application/json', 'x-actor': who, 'x-realm': 'customers', 'x-roles': roles, 'x-companies': smeId,
+  'content-type': 'application/json', 'x-actor': who, 'x-realm': 'customers', 'x-roles': roles, 'x-companies': smeId, 'x-phone': '+201001234567',
   'idempotency-key': randomUUID(), ...extra,
 });
 
 /** A signed-in staff member (dev auth headers). */
 export const staff = (who = 'officer@tadfuq.test', roles = 'admin') => ({ 'content-type': 'application/json', 'x-actor': who, 'x-roles': roles });
+
+/** Signs an offer the way a signatory does: start, then the code from the e-signature provider. */
+export async function signOffer(app: Awaited<ReturnType<typeof setup>>['app'], deps: Deps, smeId: string, offerId: string,
+  headers: Record<string, string> = cust(smeId, 'signatory@sme.test', 'signatory')) {
+  const start = await app.inject({ method: 'POST', url: `/factoring/${offerId}/sign/start`, headers });
+  if (start.statusCode !== 200) return start;
+  const code = (deps.esign as MockESignature).lastCode!;
+  return app.inject({ method: 'POST', url: `/factoring/${offerId}/accept`, headers: { ...headers, 'idempotency-key': randomUUID() },
+    payload: { sessionId: start.json().sessionId, code } });
+}
+
+/** Finance prepares a payout batch and a second finance person approves it. */
+export async function payOutBatch(app: Awaited<ReturnType<typeof setup>>['app']) {
+  const prep = await app.inject({ method: 'POST', url: '/payout-batches', headers: { ...staff('finance1@tadfuq.test', 'finance'), 'idempotency-key': randomUUID() } });
+  if (prep.statusCode !== 201) throw new Error(`prepare failed: ${prep.body}`);
+  const ok = await app.inject({ method: 'POST', url: `/approvals/${prep.json().approvalId}/decide`, headers: staff('finance2@tadfuq.test', 'finance'), payload: { decision: 'approve' } });
+  if (ok.statusCode !== 200) throw new Error(`approve failed: ${ok.body}`);
+  return prep.json();
+}

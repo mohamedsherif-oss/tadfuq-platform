@@ -27,6 +27,8 @@ export interface CreditPolicy {
   buyerDirect: { advanceUpliftBps: number; maxAdvanceBps: number; marginDiscountBps: number; gradeDAdvanceBps: number; gradeDMarginBps: number };
   /** Company credit reviews (step 5). */
   review: CreditReviewPolicy;
+  /** Factoring operations (step 6). */
+  operations: { defaultDaysPastDue: number; dilutionRepayBusinessDays: number; insurancePremiumBps: number; agreementVersion: string };
 }
 
 export interface CreditReviewPolicy {
@@ -109,6 +111,7 @@ export const defaultCreditPolicy: CreditPolicy = {
   offerValidityHours: 48,
   lateInterestMonthlyBps: 300,
   buyerDirect: { advanceUpliftBps: 1_000, maxAdvanceBps: 9_500, marginDiscountBps: 100, gradeDAdvanceBps: 6_500, gradeDMarginBps: 1_200 },
+  operations: { defaultDaysPastDue: 90, dilutionRepayBusinessDays: 5, insurancePremiumBps: 30, agreementVersion: 'assignment-v1' },
   review: {
     validityDays: 365,
     noticeDays: 30,

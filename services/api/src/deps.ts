@@ -1,4 +1,5 @@
 import { MockBureau } from './adapters/bureau.js';
+import { MockEmail } from './adapters/email.js';
 import { MockESignature } from './adapters/esign.js';
 import { MockInsurer } from './adapters/insurance.js';
 import { KeycloakDirectory, MockDirectory, type UserDirectory } from './adapters/directory.js';
@@ -45,7 +46,8 @@ export async function createDeps(config: AppConfig = loadConfig(), env: NodeJS.P
     identity: new MockIdentityProvider(),
     directory: directoryFrom(env, config),
     bureau: new MockBureau(),
-    esign: new MockESignature(),       // Valify / Digified adapter arrives with the contract
+    esign: new MockESignature(),
+    email: new MockEmail(),            // email service hosted in Egypt: to be chosen       // Valify / Digified adapter arrives with the contract
     insurer: new MockInsurer(config.credit.operations.insurancePremiumBps),          // I-Score adapter arrives with the membership contract
     storage: new EncryptedStorage(config.documentDir ? new LocalDiskStorage(config.documentDir) : new MemoryStorage(), new FieldCipher(config.fieldKey)),
     today: () => isoDate(new Date()),

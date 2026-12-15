@@ -130,7 +130,8 @@ export class FactoringService {
       advancePiastres: sum(ok.map((a) => a.advancePiastres)),
       discountPiastres: sum(ok.map((a) => a.discountPiastres)),
       feePiastres: sum(ok.map((a) => a.feePiastres)),
-      offerExpiresAt: new Date(Date.now() + this.policy.offerValidityHours * 3_600_000).toISOString(),
+      // Route 1 waits for the buyer to confirm each invoice in the Buyer Portal.
+      offerExpiresAt: new Date(Date.now() + (route === 'buyer_direct' ? this.policy.operations.buyerConfirmationDays * 24 : this.policy.offerValidityHours) * 3_600_000).toISOString(),
       registryFreezeRefs: [], collectionRoute: route, reference: '', createdAt: new Date().toISOString(),
     };
     request.reference = requestReference(request.id);
@@ -149,6 +150,7 @@ export class FactoringService {
     if (Date.parse(req.offerExpiresAt) < Date.now()) throw conflict('Offer has expired: request a new one');
     if (!this.esign) throw new Error('No e-signature provider configured');
     if (!signer.phone) throw unprocessable('Your account has no verified mobile number to receive the signing code');
+    await this.requireBuyerConfirmation(req);
     const sme = (await this.store.smes.get(req.smeId))!;
     const agreement = await this.agreementFor(req, sme);
     const session = await this.esign.start({ signerId: signer.subject, signerPhone: signer.phone, signerName: signer.name ?? signer.subject,
@@ -174,6 +176,7 @@ export class FactoringService {
     if (!sme.payoutIban) throw unprocessable('SME has no payout account on file');
     const payout = (await this.store.payoutVerifications.bySme(sme.id))[0];
     if (payout && payout.status !== 'verified') throw unprocessable('Confirm the test transfer to your payout account first');
+    await this.requireBuyerConfirmation(req);
     const agreement = await this.agreementFor(req, sme);
     let evidence;
     try { evidence = await this.esign!.complete(sessionId, code); }
@@ -197,6 +200,19 @@ export class FactoringService {
     await this.store.audit.append({ actor: signer.subject, action: 'factoring.signed', entity: 'factoring_request', entityId: req.id,
       details: { signatureRef: evidence.signatureRef, documentHash: agreement.hash, freezeRefs: req.registryFreezeRefs, dueDate: req.dueDate, today } });
     return req;
+  }
+
+  /** Route 1: every invoice must be confirmed by its (still registered) buyer before signing. */
+  private async requireBuyerConfirmation(req: FactoringRequest) {
+    if (req.collectionRoute !== 'buyer_direct') return;
+    const confirmed = new Set((await this.store.confirmations.byRequest(req.id)).filter((c) => c.status === 'confirmed').map((c) => c.invoiceId));
+    const waiting = req.invoiceIds.filter((id) => !confirmed.has(id));
+    if (waiting.length) throw conflict(`Waiting for the buyer to confirm ${waiting.length} invoice(s) in the Buyer Portal`);
+    for (const id of req.invoiceIds) {
+      const inv = await this.store.invoices.get(id);
+      const buyer = inv && await this.store.counterparties.get(inv.counterpartyId);
+      if (buyer?.buyerPortalStatus !== 'registered') throw conflict(`${buyer?.legalName ?? 'The buyer'} is no longer registered on the Buyer Portal`);
+    }
   }
 
   /** The assignment agreement's terms and their hash: what the signer sees and signs. */

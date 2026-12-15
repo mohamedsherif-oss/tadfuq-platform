@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import type {
-  Approval, AuditEntry, BankTransaction, BureauReport, CompanyUser, LedgerEntry, PayoutBatch, Counterparty, CreditAssessment, CreditReview, FactoringRequest, Id, IdentityCheck, Invoice,
+  Approval, AssignmentNotice, AuditEntry, BankTransaction, BureauReport, BuyerUser, CompanyUser, InvoiceConfirmation, LedgerEntry, PayoutBatch, Counterparty, CreditAssessment, CreditReview, FactoringRequest, Id, IdentityCheck, Invoice,
   PayoutVerification, SignInEvent, Sme, SmeDocument, SmeOwner, SmeSupplier, SupplierPayment,
 } from '../domain/types.js';
 import type { FieldCipher } from '../lib/secrets.js';
@@ -210,6 +210,9 @@ export class PgStore implements Store {
   private toCp = (r: Row): Counterparty => ({
     id: r.id, taxRegistrationNo: r.tax_registration_no, legalName: r.legal_name, iscoreBand: opt(r.iscore_band),
     iscoreCheckedAt: r.iscore_checked_at ? iso(r.iscore_checked_at) : undefined, buyerPortalStatus: r.buyer_portal_status,
+    contact: r.contact_name || r.contact_phone || r.contact_email || r.registered_address
+      ? { name: opt(r.contact_name), phone: opt(r.contact_phone), email: opt(r.contact_email), address: opt(r.registered_address) } : undefined,
+    buyerTerms: opt(r.buyer_terms),
     blocked: r.blocked, defaultPaymentTermsDays: r.default_payment_terms_days,
   });
   counterparties = {
@@ -218,12 +221,13 @@ export class PgStore implements Store {
     all: async () => (await this.q('SELECT * FROM counterparties ORDER BY legal_name')).map(this.toCp),
     put: async (c: Counterparty) => {
       await this.q(`INSERT INTO counterparties (id, tax_registration_no, legal_name, iscore_band, blocked, default_payment_terms_days,
-          iscore_checked_at, buyer_portal_status)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+          iscore_checked_at, buyer_portal_status, contact_name, contact_phone, contact_email, registered_address, buyer_terms)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
         ON CONFLICT (id) DO UPDATE SET tax_registration_no=$2, legal_name=$3, iscore_band=$4, blocked=$5, default_payment_terms_days=$6,
-          iscore_checked_at=$7, buyer_portal_status=$8`,
+          iscore_checked_at=$7, buyer_portal_status=$8, contact_name=$9, contact_phone=$10, contact_email=$11, registered_address=$12, buyer_terms=$13`,
       [c.id, c.taxRegistrationNo, c.legalName, c.iscoreBand ?? null, c.blocked, c.defaultPaymentTermsDays,
-        c.iscoreCheckedAt ?? null, c.buyerPortalStatus ?? 'not_registered']);
+        c.iscoreCheckedAt ?? null, c.buyerPortalStatus ?? 'not_registered', c.contact?.name ?? null, c.contact?.phone ?? null,
+        c.contact?.email ?? null, c.contact?.address ?? null, c.buyerTerms ? JSON.stringify(c.buyerTerms) : null]);
       return c;
     },
   };
@@ -388,6 +392,60 @@ export class PgStore implements Store {
       [a.id, a.kind, a.entity, a.entityId, JSON.stringify(a.payload), a.status, a.makerId, a.makerAt,
         a.checkerId ?? null, a.checkerAt ?? null, a.reason ?? null]);
       return a;
+    },
+  };
+
+  // --- Buyer Portal: users, confirmations, notices ---------------------------------------------------
+  private toBu = (r: Row): BuyerUser => ({
+    id: r.id, counterpartyId: r.counterparty_id, subject: opt(r.subject), phone: r.phone, fullName: r.full_name, email: opt(r.email),
+    role: r.role, status: r.status, invitedBy: opt(r.invited_by), createdAt: iso(r.created_at), updatedAt: iso(r.updated_at),
+  });
+  buyerUsers = {
+    get: async (id: Id) => { const [r] = await this.q('SELECT * FROM buyer_users WHERE id = $1', [id]); return r && this.toBu(r); },
+    byCounterparty: async (id: Id) => (await this.q('SELECT * FROM buyer_users WHERE counterparty_id = $1 ORDER BY created_at', [id])).map(this.toBu),
+    bySubject: async (sub: string) => (await this.q(`SELECT * FROM buyer_users WHERE subject = $1 AND status <> 'removed'`, [sub])).map(this.toBu),
+    invitedByPhone: async (phone: string) => (await this.q(`SELECT * FROM buyer_users WHERE phone = $1 AND status = 'invited'`, [phone])).map(this.toBu),
+    all: async () => (await this.q('SELECT * FROM buyer_users ORDER BY created_at')).map(this.toBu),
+    put: async (u: BuyerUser) => {
+      await this.q(`INSERT INTO buyer_users (id, counterparty_id, subject, phone, full_name, email, role, status, invited_by, created_at, updated_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+        ON CONFLICT (id) DO UPDATE SET subject=$3, phone=$4, full_name=$5, email=$6, role=$7, status=$8, updated_at=$11`,
+      [u.id, u.counterpartyId, u.subject ?? null, u.phone, u.fullName, u.email ?? null, u.role, u.status, u.invitedBy ?? null, u.createdAt, u.updatedAt]);
+      return u;
+    },
+  };
+  confirmations = {
+    put: async (c: InvoiceConfirmation) => {
+      await this.q(`INSERT INTO invoice_confirmations (id, invoice_id, counterparty_id, request_id, status, note, decided_by, decided_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+        ON CONFLICT (request_id, invoice_id) DO UPDATE SET status=$5, note=$6, decided_by=$7, decided_at=$8`,
+      [c.id, c.invoiceId, c.counterpartyId, c.requestId, c.status, c.note ?? null, c.decidedBy, c.decidedAt]);
+      return c;
+    },
+    byRequest: async (id: Id): Promise<InvoiceConfirmation[]> =>
+      (await this.q('SELECT * FROM invoice_confirmations WHERE request_id = $1', [id])).map((r) => ({
+        id: r.id, invoiceId: r.invoice_id, counterpartyId: r.counterparty_id, requestId: r.request_id, status: r.status,
+        note: opt(r.note), decidedBy: r.decided_by, decidedAt: iso(r.decided_at),
+      })),
+  };
+  private toNotice = (r: Row): AssignmentNotice => ({
+    id: r.id, requestId: r.request_id, counterpartyId: r.counterparty_id, reason: r.reason, content: r.content, documentHash: r.document_hash,
+    channels: r.channels, status: r.status, courierRef: opt(r.courier_ref), sentAt: iso(r.sent_at),
+    acknowledgedAt: r.acknowledged_at ? iso(r.acknowledged_at) : undefined, acknowledgedBy: opt(r.acknowledged_by),
+  });
+  notices = {
+    get: async (id: Id) => { const [r] = await this.q('SELECT * FROM assignment_notices WHERE id = $1', [id]); return r && this.toNotice(r); },
+    byCounterparty: async (id: Id) => (await this.q('SELECT * FROM assignment_notices WHERE counterparty_id = $1 ORDER BY sent_at DESC', [id])).map(this.toNotice),
+    byRequest: async (id: Id) => (await this.q('SELECT * FROM assignment_notices WHERE request_id = $1 ORDER BY sent_at', [id])).map(this.toNotice),
+    all: async () => (await this.q('SELECT * FROM assignment_notices ORDER BY sent_at')).map(this.toNotice),
+    put: async (n: AssignmentNotice) => {
+      await this.q(`INSERT INTO assignment_notices (id, request_id, counterparty_id, reason, content, document_hash, channels, status, courier_ref,
+          sent_at, acknowledged_at, acknowledged_by)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+        ON CONFLICT (id) DO UPDATE SET channels=$7, status=$8, courier_ref=$9, acknowledged_at=$11, acknowledged_by=$12`,
+      [n.id, n.requestId, n.counterpartyId, n.reason, JSON.stringify(n.content), n.documentHash, n.channels, n.status, n.courierRef ?? null,
+        n.sentAt, n.acknowledgedAt ?? null, n.acknowledgedBy ?? null]);
+      return n;
     },
   };
 

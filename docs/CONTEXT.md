@@ -82,8 +82,9 @@ Moe's answers on the draft "Limitless Finance System Manual" v2.0 (30 Nov 2026):
 
 - Stack confirmed: TypeScript/Fastify API, PostgreSQL, Redis + BullMQ, Keycloak, Apache Fineract as loan core, own factoring engine. FastFactoring (open-source, Python) was considered and not used.
 - Build steps: 0 groundwork, 1 database, 2 Redis, 3 authentication, 4 onboarding, 5 credit engine v2, 6 factoring core, 7 Buyer Portal, 8 funding and Partner Bank Portal, 9 supplier payments and forecast, 10 Odoo accounting, 11 compliance, 12 front ends, 13 deployment.
-- Steps 0–6 done on branch build/r0-foundation of mohamedsherif-oss/tadfuq-platform (step 4 = onboarding: sign-up, ETA link and proposed limit, payout test transfer, documents, owners, eKYC, submit, team invites).
+- Steps 0–7 done on branch build/r0-foundation of mohamedsherif-oss/tadfuq-platform (step 4 = onboarding: sign-up, ETA link and proposed limit, payout test transfer, documents, owners, eKYC, submit, team invites).
 - Company roles (owner, signatory, finance manager, viewer) are kept per company in Tadfuq's database, not in Keycloak.
+- Step 7 done (Buyer Portal and notices of assignment): buyers invited by their suppliers, e-signed Buyer Portal terms, verified by Tadfuq, confirm or dispute route-1 invoices, see what to pay and where; notices sent by portal, SMS, email and courier at payout (route 2 notified) and at default.
 - Step 6 done (factoring core): e-signed assignment agreements, two-person payout batches, collection-account matching, late interest, dilution (5 business days), default at 90 days with acceleration, credit-insurance cover and claims, write-off and recoveries. Insurance premium (0.3%) and insurer are placeholders.
 - Step 5 done (credit engine v2): company credit reviews with I-Score and bank statements, two-person decisions, facilities with annual review, route-1 pricing. Placeholders to confirm: grade-D advance on route 1 (65%), route-1 margin discount (1 point), limit cap EGP 50m.
 

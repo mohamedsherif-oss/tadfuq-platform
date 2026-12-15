@@ -35,7 +35,11 @@ export interface Counterparty {
   iscoreBand?: 'A' | 'B' | 'C' | 'D' | 'E';
   iscoreCheckedAt?: string;
   /** Registered buyers confirm invoices and pay Tadfuq directly (collection route 1). */
-  buyerPortalStatus?: 'not_registered' | 'invited' | 'registered' | 'suspended';
+  buyerPortalStatus?: 'not_registered' | 'invited' | 'pending_verification' | 'registered' | 'suspended';
+  /** Who to notify at an unregistered buyer (notices of assignment). */
+  contact?: { name?: string; phone?: string; email?: string; address?: string };
+  /** The Buyer Portal terms the buyer signed: it pays Tadfuq for invoices assigned to it. */
+  buyerTerms?: { documentHash: string; signatureRef: string; signedBy: string; signedAt: string; version: string };
   blocked: boolean;
   defaultPaymentTermsDays: number;
 }
@@ -387,4 +391,48 @@ export interface CreditReview {
   createdBy: string;
   createdAt: string;
   decidedAt?: string;
+}
+
+export type BuyerRole = 'buyer_admin' | 'buyer_approver' | 'buyer_viewer';
+
+/** A person who uses the Buyer Portal for a buyer company. */
+export interface BuyerUser {
+  id: Id;
+  counterpartyId: Id;
+  subject?: string;
+  phone: string;
+  fullName: string;
+  email?: string;
+  role: BuyerRole;
+  status: 'invited' | 'active' | 'removed';
+  invitedBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** The buyer's answer on an invoice offered for financing on route 1. */
+export interface InvoiceConfirmation {
+  id: Id;
+  invoiceId: Id;
+  counterpartyId: Id;
+  requestId: Id;
+  status: 'confirmed' | 'disputed';
+  note?: string;
+  decidedBy: string;
+  decidedAt: string;
+}
+
+export interface AssignmentNotice {
+  id: Id;
+  requestId: Id;
+  counterpartyId: Id;
+  reason: 'payout' | 'default' | 'acceleration';
+  content: Record<string, unknown>;
+  documentHash: string;
+  channels: ('portal' | 'sms' | 'email' | 'courier')[];
+  status: 'sent' | 'acknowledged';
+  courierRef?: string;
+  sentAt: string;
+  acknowledgedAt?: string;
+  acknowledgedBy?: string;
 }

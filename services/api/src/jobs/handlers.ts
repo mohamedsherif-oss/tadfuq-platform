@@ -88,10 +88,26 @@ export async function factoringDailyRun(deps: Deps) {
   return ops.dailyRun();
 }
 
+/** Notices of assignment that are due (route 2 notified at payout; any route at default or acceleration). */
+export async function sendNotices(deps: Deps) {
+  const { BuyerService } = await import('../modules/buyers/buyer-service.js');
+  const { OnboardingService } = await import('../modules/onboarding/onboarding-service.js');
+  const { FieldCipher } = await import('../lib/secrets.js');
+  const onboarding = new OnboardingService({
+    store: deps.store, kv: deps.kv, eta: deps.eta, invoices: new InvoiceService(deps.store, deps.eta), directory: deps.directory,
+    identity: deps.identity, payments: deps.payments, sms: deps.sms, storage: deps.storage, cipher: new FieldCipher(deps.config.fieldKey),
+    policy: deps.config.onboarding, today: deps.today,
+  });
+  const svc = new BuyerService({ store: deps.store, esign: deps.esign, sms: deps.sms, email: deps.email, policy: deps.config.credit,
+    collectionAccount: deps.config.collectionAccount, today: deps.today, notifySme: (id, en, ar) => onboarding.notifyCompany(id, en, ar) });
+  return svc.sendDueNotices();
+}
+
 export const JOBS = {
   'offers.expire': { every: '*/15 * * * *', run: (d: Deps) => expireOffers(d) },
   'eta.sync-all': { every: '30 1 * * *', run: (d: Deps) => syncAllEta(d) },
   'factoring.daily': { every: '30 6 * * *', run: (d: Deps) => factoringDailyRun(d) },                         // 06:30 Cairo, after the ETA sync
+  'notices.send': { every: '15 * * * *', run: (d: Deps) => sendNotices(d) },                                  // hourly
   'credit.reviews-due': { every: '5 7 * * *', run: (d: Deps) => checkReviewsDue(d) },                          // 07:05 Cairo
   'payout-verifications.send': { every: '*/30 8-17 * * 0-4', run: (d: Deps) => sendPayoutVerifications(d) },   // Cairo banking hours, Sun–Thu   // 01:30 Cairo, after the ETA's daily cut
 } as const;

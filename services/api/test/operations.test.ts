@@ -17,6 +17,10 @@ async function financed(route: 'undisclosed' | 'notified' = 'undisclosed') {
   const { app, deps, smeId } = ctx;
   await deps.store.companyUsers.put({ id: deps.store.newId(), smeId, subject: 'kc-o', phone: '+201001110000', fullName: 'Owner', role: 'owner', status: 'active', createdAt: TODAY, updatedAt: TODAY });
   const inv = await byInternalId(deps, smeId, 'INV-2026-101');
+  if (route === 'notified') {
+    await app.inject({ method: 'PUT', url: `/smes/${smeId}/buyers/${inv.counterpartyId}/contact`, headers: cust(smeId),
+      payload: { name: 'Accounts payable', email: 'ap@delta.test', phone: '+201223334445' } });
+  }
   const { offer } = (await app.inject({ method: 'POST', url: `/smes/${smeId}/factoring/offers`, headers: cust(smeId), payload: { invoiceIds: [inv.id], route } })).json();
   expect((await signOffer(app, deps, smeId, offer.id)).statusCode).toBe(200);
   await payOutBatch(app);

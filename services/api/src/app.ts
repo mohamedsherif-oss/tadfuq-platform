@@ -2,6 +2,7 @@ import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { z, ZodError } from 'zod';
 import type { CreditBureau } from './adapters/bureau.js';
 import type { UserDirectory } from './adapters/directory.js';
+import type { EmailSender } from './adapters/email.js';
 import type { ESignatureProvider } from './adapters/esign.js';
 import type { CreditInsurer } from './adapters/insurance.js';
 import type { EtaClient } from './adapters/eta.js';
@@ -12,8 +13,8 @@ import type { LoanCore } from './adapters/loan-core.js';
 import type { PaymentProvider, ScreeningProvider } from './adapters/payments.js';
 import type { SmsSender } from './adapters/sms.js';
 import type { DocumentStorage } from './adapters/storage.js';
-import { authorize, principalOf, registerAuth } from './auth/authenticate.js';
-import { can, PERMISSIONS, type Permission } from './auth/permissions.js';
+import { authorize, authorizeBuyer, principalOf, registerAuth } from './auth/authenticate.js';
+import { BUYER_PERMISSIONS, can, PERMISSIONS, type BuyerPermission, type Permission } from './auth/permissions.js';
 import { StepUpService } from './auth/step-up.js';
 import type { AppConfig } from './config/index.js';
 import { registerIdempotency } from './infra/idempotency.js';
@@ -25,6 +26,7 @@ import { toEgp } from './lib/money.js';
 import { FieldCipher } from './lib/secrets.js';
 import { ApprovalService } from './modules/approvals/approval-service.js';
 import { OnboardingService, type OwnerInput } from './modules/onboarding/onboarding-service.js';
+import { BuyerService } from './modules/buyers/buyer-service.js';
 import { CashflowService } from './modules/cashflow/cashflow-service.js';
 import { CreditReviewService, reviewView } from './modules/credit/credit-review-service.js';
 import type { AdvancePosition } from './modules/factoring/advance-account.js';
@@ -51,6 +53,7 @@ export interface Deps {
   storage: DocumentStorage;
   bureau: CreditBureau;
   esign: ESignatureProvider;
+  email: EmailSender;
   insurer: CreditInsurer;
   /** Injected clock so tests and demos can fix "today". */
   today: () => string;
@@ -97,6 +100,10 @@ export function buildApp(deps: Deps): FastifyInstance {
     policy: credit, creditLineId: LINE, collectionAccount: COLLECTION_ACCOUNT, today: deps.today,
     notify: (smeId, en, ar) => onboarding.notifyCompany(smeId, en, ar),
   });
+  const buyersSvc = new BuyerService({
+    store: deps.store, esign: deps.esign, sms: deps.sms, email: deps.email, policy: credit, collectionAccount: deps.config.collectionAccount,
+    today: deps.today, notifySme: (smeId, en, ar) => onboarding.notifyCompany(smeId, en, ar),
+  });
   const reviews = new CreditReviewService({
     store: deps.store, kv: deps.kv, bureau: deps.bureau, storage: deps.storage, approvals, credit, onboarding: deps.config.onboarding,
     today: deps.today, notify: (smeId, en, ar) => onboarding.notifyCompany(smeId, en, ar),
@@ -128,8 +135,10 @@ export function buildApp(deps: Deps): FastifyInstance {
     return reply.status(500).send({ error: 'internal', message: 'Unexpected error' });
   });
 
-  registerAuth(app, deps.config.auth, deps.kv, async (subject) =>
-    (await deps.store.companyUsers.bySubject(subject)).filter((u) => u.status === 'active').map((u) => ({ smeId: u.smeId, role: u.role })));
+  registerAuth(app, deps.config.auth, deps.kv, async (subject) => [
+    ...(await deps.store.companyUsers.bySubject(subject)).filter((u) => u.status === 'active').map((u) => ({ kind: 'sme' as const, id: u.smeId, role: u.role })),
+    ...(await deps.store.buyerUsers.bySubject(subject)).filter((u) => u.status === 'active').map((u) => ({ kind: 'buyer' as const, id: u.counterpartyId, role: u.role })),
+  ]);
   registerIdempotency(app, deps.kv, (req) => principalOf(req).subject);
   app.addHook('preHandler', async (req) => {
     if (req.routeOptions.config?.public || !req.principal) return;
@@ -165,7 +174,16 @@ export function buildApp(deps: Deps): FastifyInstance {
       const roles = p.companyRoles[id] ?? [];
       return { smeId: id, legalName: sme?.legalName, status: sme?.status, roles, permissions: permsFor(roles, 'customers') };
     }));
-    return { subject: p.subject, realm: p.realm, username: p.username, secondFactor: p.secondFactor, companies };
+    for (const cpId of await buyersSvc.claimInvitations(p.subject, p.phone)) {
+      const u = (await deps.store.buyerUsers.bySubject(p.subject)).find((x) => x.counterpartyId === cpId);
+      if (u) p.buyerRoles[cpId] = [u.role];
+    }
+    const buyers = await Promise.all(Object.entries(p.buyerRoles).map(async ([id, roles]) => {
+      const b = await deps.store.counterparties.get(id);
+      return { counterpartyId: id, legalName: b?.legalName, status: b?.buyerPortalStatus ?? 'not_registered', roles,
+        permissions: (Object.keys(BUYER_PERMISSIONS) as BuyerPermission[]).filter((k) => roles.some((r) => (BUYER_PERMISSIONS[k] as readonly string[]).includes(r))) };
+    }));
+    return { subject: p.subject, realm: p.realm, username: p.username, secondFactor: p.secondFactor, companies, buyers };
   });
 
   app.get('/me/sign-ins', { config: { firstFactorOnly: true } }, async (req) => deps.store.signIns.bySubject(actor(req)));
@@ -327,6 +345,99 @@ export function buildApp(deps: Deps): FastifyInstance {
     };
   });
 
+  // --- Buyers: contacts, invitations, verification (step 7) ---------------------------------------------
+  const buyerParam = (req: FastifyRequest) => (req.params as { counterpartyId: string }).counterpartyId;
+  const smeBuyer = async (req: FastifyRequest, perm: Permission) => {
+    const sme = await smeFor(req, perm);
+    if (!(await deps.store.invoices.byCounterparty(buyerParam(req))).some((i) => i.smeId === sme.id)) throw notFound('Buyer');
+    return sme;
+  };
+
+  app.get('/smes/:smeId/buyers', async (req) => {
+    const sme = await smeFor(req, 'company.read');
+    const ids = [...new Set((await deps.store.invoices.bySme(sme.id, 'receivable')).map((i) => i.counterpartyId))];
+    return Promise.all(ids.map(async (id) => {
+      const b = (await deps.store.counterparties.get(id))!;
+      return { counterpartyId: b.id, legalName: b.legalName, taxRegistrationNo: b.taxRegistrationNo, portalStatus: b.buyerPortalStatus ?? 'not_registered',
+        hasContact: Boolean(b.contact?.phone || b.contact?.email || b.contact?.address) };
+    }));
+  });
+
+  app.put('/smes/:smeId/buyers/:counterpartyId/contact', async (req) => {
+    await smeBuyer(req, 'buyers.invite');
+    const body = z.object({ name: z.string().min(2).max(120), phone: mobile.optional(), email: z.string().email().optional(), address: z.string().max(300).optional() })
+      .refine((x) => x.phone || x.email || x.address, 'Give a phone, an email or an address').parse(req.body);
+    const b = (await deps.store.counterparties.get(buyerParam(req)))!;
+    b.contact = { ...b.contact, ...body };
+    await deps.store.counterparties.put(b);
+    await deps.store.audit.append({ actor: actor(req), action: 'buyer.contact_set', entity: 'counterparty', entityId: b.id, details: { by: smeParam(req) } });
+    return { counterpartyId: b.id, contact: b.contact };
+  });
+
+  const inviteBody = z.object({ fullName: z.string().min(3).max(120), phone: mobile, email: z.string().email().optional() });
+  app.post('/smes/:smeId/buyers/:counterpartyId/invite', async (req, reply) => {
+    const sme = await smeBuyer(req, 'buyers.invite');
+    return reply.status(201).send(await buyersSvc.invite(principalOf(req), buyerParam(req), inviteBody.parse(req.body), sme.id));
+  });
+
+  app.post('/buyers/:counterpartyId/invite', async (req, reply) => {
+    const p = authorize(req, 'buyers.invite');
+    return reply.status(201).send(await buyersSvc.invite(p, buyerParam(req), inviteBody.parse(req.body)));
+  });
+
+  app.get('/buyers', async (req) => {
+    authorize(req, 'buyers.verify');
+    const { status } = z.object({ status: z.enum(['invited', 'pending_verification', 'registered', 'suspended']).default('pending_verification') }).parse(req.query);
+    return Promise.all((await deps.store.counterparties.all()).filter((c) => c.buyerPortalStatus === status).map((c) => buyersSvc.profile(c.id)));
+  });
+
+  app.post('/buyers/:counterpartyId/verify', async (req) => {
+    const p = authorize(req, 'buyers.verify');
+    const body = z.object({ decision: z.enum(['approve', 'reject']), note: z.string().min(3).max(1000) }).parse(req.body);
+    return buyersSvc.verify(p, buyerParam(req), body.decision, body.note);
+  });
+
+  app.get('/notices/awaiting-courier', async (req) => { authorize(req, 'notices.manage'); return buyersSvc.awaitingCourier(); });
+
+  app.post('/notices/:noticeId/courier', async (req) => {
+    const p = authorize(req, 'notices.manage');
+    const { courierRef } = z.object({ courierRef: z.string().min(3).max(100) }).parse(req.body);
+    return buyersSvc.recordCourier(p, (req.params as { noticeId: string }).noticeId, courierRef);
+  });
+
+  // --- Buyer Portal ---------------------------------------------------------------------------------------
+  app.get('/buyer/:counterpartyId', async (req) => { authorizeBuyer(req, 'buyer.read', buyerParam(req)); return buyersSvc.profile(buyerParam(req)); });
+
+  app.get('/buyer/:counterpartyId/worklist', async (req) => { authorizeBuyer(req, 'buyer.read', buyerParam(req)); return buyersSvc.worklist(buyerParam(req)); });
+
+  app.post('/buyer/:counterpartyId/terms/start', async (req) => buyersSvc.startTerms(authorizeBuyer(req, 'buyer.sign_terms', buyerParam(req)), buyerParam(req)));
+
+  app.post('/buyer/:counterpartyId/terms/sign', async (req) => {
+    const p = authorizeBuyer(req, 'buyer.sign_terms', buyerParam(req));
+    const body = z.object({ sessionId: z.string().min(1), code: z.string().regex(/^\d{4,8}$/) }).parse(req.body);
+    return buyersSvc.signTerms(p, buyerParam(req), body.sessionId, body.code);
+  });
+
+  app.post('/buyer/:counterpartyId/invoices/:invoiceId/answer', async (req) => {
+    const p = authorizeBuyer(req, 'buyer.confirm', buyerParam(req));
+    const body = z.object({ requestId: z.string(), answer: z.enum(['confirmed', 'disputed']), note: z.string().max(1000).optional() }).parse(req.body);
+    return buyersSvc.answer(p, buyerParam(req), body.requestId, (req.params as { invoiceId: string }).invoiceId, body.answer, body.note);
+  });
+
+  app.post('/buyer/:counterpartyId/users', async (req, reply) => {
+    const p = authorizeBuyer(req, 'buyer.manage_users', buyerParam(req));
+    const body = inviteBody.extend({ role: z.enum(['buyer_admin', 'buyer_approver', 'buyer_viewer']) }).parse(req.body);
+    return reply.status(201).send(await buyersSvc.addUser(p, buyerParam(req), body));
+  });
+
+  app.get('/buyer/:counterpartyId/notices', async (req) => {
+    authorizeBuyer(req, 'buyer.read', buyerParam(req));
+    return deps.store.notices.byCounterparty(buyerParam(req));
+  });
+
+  app.post('/buyer/:counterpartyId/notices/:noticeId/acknowledge', async (req) =>
+    buyersSvc.acknowledge(authorizeBuyer(req, 'buyer.read', buyerParam(req)), buyerParam(req), (req.params as { noticeId: string }).noticeId));
+
   // --- Team: the owner invites users and sets their role ------------------------------------------
   app.get('/smes/:smeId/users', async (req) => onboarding.listUsers((await smeFor(req, 'company.read')).id));
 
@@ -432,6 +543,16 @@ export function buildApp(deps: Deps): FastifyInstance {
   app.post('/smes/:smeId/factoring/offers', async (req, reply) => {
     const sme = await smeFor(req, 'financing.quote');
     const { invoiceIds, route } = z.object({ invoiceIds: z.array(z.string()).min(1).max(50), route: collectionRoute }).parse(req.body);
+    if (route === 'notified') {
+      // A notice must be deliverable: each unregistered buyer needs a phone, email or address on file.
+      const missing = new Set<string>();
+      for (const id of invoiceIds) {
+        const inv = await deps.store.invoices.get(id);
+        const b = inv && await deps.store.counterparties.get(inv.counterpartyId);
+        if (b && b.buyerPortalStatus !== 'registered' && !b.contact?.phone && !b.contact?.email && !b.contact?.address) missing.add(b.legalName);
+      }
+      if (missing.size) throw unprocessable(`Add contact details for ${[...missing].join(', ')} so the notice of assignment can reach them`);
+    }
     const r = await factoring.createOffer(sme, invoiceIds, deps.today(), actor(req), route);
     return reply.status(r.request ? 201 : 422).send({
       offer: r.request && viewRequest(r.request), declined: r.declined, assessments: r.assessments.map(viewAssessment),

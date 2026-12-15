@@ -1,3 +1,4 @@
+import { makeEgyptianIban } from '../lib/iban.js';
 import { DEV_ONLY_KEY } from '../lib/secrets.js';
 
 // Central configuration. Credit policy values are placeholders for the
@@ -28,7 +29,9 @@ export interface CreditPolicy {
   /** Company credit reviews (step 5). */
   review: CreditReviewPolicy;
   /** Factoring operations (step 6). */
-  operations: { defaultDaysPastDue: number; dilutionRepayBusinessDays: number; insurancePremiumBps: number; agreementVersion: string };
+  operations: { defaultDaysPastDue: number; dilutionRepayBusinessDays: number; insurancePremiumBps: number; agreementVersion: string;
+    /** Route 1: days the buyer has to confirm an invoice before the offer expires. */
+    buyerConfirmationDays: number; buyerTermsVersion: string };
 }
 
 export interface CreditReviewPolicy {
@@ -89,6 +92,8 @@ export interface AppConfig {
   credit: CreditPolicy;
   payments: PaymentPolicy;
   onboarding: OnboardingPolicy;
+  /** Tadfuq's collection account: where buyers and SMEs pay. */
+  collectionAccount: { bank: string; iban: string; name: string };
   /** Where KYC documents are kept (encrypted). Unset = in memory (tests). */
   documentDir?: string;
 }
@@ -111,7 +116,7 @@ export const defaultCreditPolicy: CreditPolicy = {
   offerValidityHours: 48,
   lateInterestMonthlyBps: 300,
   buyerDirect: { advanceUpliftBps: 1_000, maxAdvanceBps: 9_500, marginDiscountBps: 100, gradeDAdvanceBps: 6_500, gradeDMarginBps: 1_200 },
-  operations: { defaultDaysPastDue: 90, dilutionRepayBusinessDays: 5, insurancePremiumBps: 30, agreementVersion: 'assignment-v1' },
+  operations: { defaultDaysPastDue: 90, dilutionRepayBusinessDays: 5, insurancePremiumBps: 30, agreementVersion: 'assignment-v1', buyerConfirmationDays: 5, buyerTermsVersion: 'buyer-terms-v1' },
   review: {
     validityDays: 365,
     noticeDays: 30,
@@ -164,6 +169,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     payments: { dualApprovalThresholdPiastres: Number(env.DUAL_APPROVAL_EGP ?? 100_000) * EGP },
     onboarding: defaultOnboardingPolicy,
     documentDir: env.DOCUMENT_DIR,
+    collectionAccount: {
+      bank: env.COLLECTION_BANK ?? 'Partner bank (demo)',
+      iban: env.COLLECTION_IBAN ?? makeEgyptianIban('0099000100000000000000001'),
+      name: env.COLLECTION_ACCOUNT_NAME ?? 'Tadfuq collection account',
+    },
   };
   if (appEnv === 'production') {
     if (cfg.auth.mode !== 'keycloak') throw new Error('Production requires AUTH_MODE=keycloak');

@@ -43,7 +43,7 @@ docker compose up --build    # API :3000, worker, forecast :8000, PostgreSQL :54
 **Running the tests.**
 
 ```bash
-cd services/api && npm test          # 69 tests, in-memory (PostgreSQL- and Keycloak-only ones skip)
+cd services/api && npm test          # 74 tests, in-memory (PostgreSQL- and Keycloak-only ones skip)
 cd services/api && npm run test:pg   # the same tests on PostgreSQL + Redis
 cd services/forecast && pytest       # 5 tests: delay learning, gap detection, API
 ```
@@ -109,6 +109,14 @@ Money-moving calls (`/factoring/:id/accept`, supplier payments) need an `Idempot
 | POST | `/collections/import` | Lines from the collection account (JSON or the bank's CSV); matched automatically where possible |
 | GET / POST | `/collections/unmatched`, `/collections/:id/match` | Lines to match by hand (a second person approves) |
 | POST | `/factoring/:id/write-off` | Propose a write-off of a defaulted advance (head of credit approves) |
+| GET / PUT / POST | `/smes/:id/buyers`, `.../:counterpartyId/contact`, `.../:counterpartyId/invite` | The SME's buyers, their contact for notices, inviting them to the Buyer Portal |
+| GET / POST | `/buyers?status=`, `/buyers/:id/invite`, `/buyers/:id/verify` | Staff: buyers waiting for verification, invite, approve or reject |
+| GET | `/buyer/:id`, `/buyer/:id/worklist` | Buyer Portal: profile and where to pay; invoices to confirm and to pay |
+| POST | `/buyer/:id/terms/start`, `/buyer/:id/terms/sign` | Buyer admin signs the Buyer Portal terms with an e-signature code |
+| POST | `/buyer/:id/invoices/:invoiceId/answer` | Buyer confirms or disputes an invoice offered on route 1 |
+| POST | `/buyer/:id/users` | Buyer admin adds users (approver, viewer) |
+| GET / POST | `/buyer/:id/notices`, `.../:noticeId/acknowledge` | Notices of assignment and acknowledging them |
+| GET / POST | `/notices/awaiting-courier`, `/notices/:id/courier` | Staff: notices to send by registered courier, and their tracking reference |
 | POST | `/auth/step-up/start`, `/auth/step-up/verify` | Customer second sign-in step: SMS code + location or selfie (FRA Decision 140) |
 | GET | `/me/sign-ins` | My recent sign-ins (time, method, factors, network, location) |
 | POST | `/smes/:id/payout-account` | Staff propose a new payout account (needs a second person) |

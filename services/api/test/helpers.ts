@@ -10,6 +10,7 @@ import { MockSms } from '../src/adapters/sms.js';
 import { MockDirectory } from '../src/adapters/directory.js';
 import { MockBureau } from '../src/adapters/bureau.js';
 import { MockESignature } from '../src/adapters/esign.js';
+import { MockEmail } from '../src/adapters/email.js';
 import { MockInsurer } from '../src/adapters/insurance.js';
 import { EncryptedStorage, MemoryStorage } from '../src/adapters/storage.js';
 import { buildApp, type Deps } from '../src/app.js';
@@ -86,6 +87,7 @@ export async function setup(opts: { seed?: boolean } = {}) {
     directory: new MockDirectory(),
     bureau: new MockBureau(),
     esign: new MockESignature(),
+    email: new MockEmail(),
     insurer: new MockInsurer(),
     storage: new EncryptedStorage(new MemoryStorage(), new FieldCipher(DEV_ONLY_KEY)),
     today: () => clock.today,

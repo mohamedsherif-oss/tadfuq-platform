@@ -54,6 +54,10 @@ export const PERMISSIONS = {
   'collections.approve': { staff: ['admin', 'finance'], customer: [] },
   'writeoff.propose': { staff: ['admin', 'credit', 'head_of_credit', 'finance'], customer: [] },
   'writeoff.approve': { staff: ['admin', 'head_of_credit'], customer: [] },
+  // Buyer Portal and notices (step 7)
+  'buyers.invite': { staff: ['admin', 'operations', 'credit'], customer: ['owner', 'finance_manager'] },
+  'buyers.verify': { staff: ['admin', 'operations', 'credit', 'head_of_credit'], customer: [] },
+  'notices.manage': { staff: ['admin', 'operations', 'finance'], customer: [] },
   // Supplier payments
   'suppliers.manage': { staff: [], customer: ['owner', 'finance_manager'] },
   'supplier_payments.create': { staff: [], customer: ['owner', 'signatory', 'finance_manager'] },
@@ -75,3 +79,15 @@ export function can(roles: readonly string[], permission: Permission, realm: 'st
   const allowed: readonly string[] = realm === 'staff' ? PERMISSIONS[permission].staff : PERMISSIONS[permission].customer;
   return roles.some((r) => allowed.includes(r));
 }
+
+/** Buyer Portal roles, per buyer company. */
+export const BUYER_ROLES = ['buyer_admin', 'buyer_approver', 'buyer_viewer'] as const;
+
+export const BUYER_PERMISSIONS = {
+  'buyer.read': ['buyer_admin', 'buyer_approver', 'buyer_viewer'],
+  'buyer.confirm': ['buyer_admin', 'buyer_approver'],
+  'buyer.sign_terms': ['buyer_admin'],
+  'buyer.manage_users': ['buyer_admin'],
+} as const satisfies Record<string, readonly (typeof BUYER_ROLES)[number][]>;
+
+export type BuyerPermission = keyof typeof BUYER_PERMISSIONS;

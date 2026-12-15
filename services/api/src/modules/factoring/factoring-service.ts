@@ -26,7 +26,13 @@ export interface OfferResult {
  * loan core, payout from the bank line) → settle when the buyer pays.
  * The discount and fee are deducted from the advance at payout.
  */
+/** Extra limits checked at offer time (funding module: concentration, funding available). */
+export type ConcentrationCheck = (buyer: Counterparty, advancePiastres: number, pendingInOffer: number) => Promise<string[]>;
+
 export class FactoringService {
+  private concentration?: ConcentrationCheck;
+  setConcentrationCheck(c: ConcentrationCheck) { this.concentration = c; }
+
   constructor(
     private readonly store: Store,
     private readonly invoices: InvoiceService,
@@ -100,6 +106,10 @@ export class FactoringService {
         smeOutstandingPiastres: outstanding + acceptedInThisOffer,
         route,
       });
+      if (r.eligible && this.concentration) {
+        const extra = await this.concentration(buyer, r.advancePiastres, acceptedInThisOffer);
+        if (extra.length) { r.reasons.push(...extra); r.eligible = false; r.advancePiastres = 0; r.discountPiastres = 0; r.feePiastres = 0; }
+      }
       if (r.eligible) acceptedInThisOffer += r.advancePiastres;
       const assessment: CreditAssessment = {
         id: this.store.newId(), invoiceId, engineVersion: this.policy.engineVersion,

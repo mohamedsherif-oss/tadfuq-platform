@@ -17,6 +17,7 @@ const CHECKER_PERMISSION: Partial<Record<ApprovalKind, Permission>> = {
   'payout.approve': 'payouts.approve',
   'payment.match': 'collections.approve',
   'writeoff.approve': 'writeoff.approve',
+  'funding_line.change': 'funding.approve',
 };
 
 /**

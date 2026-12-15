@@ -28,6 +28,9 @@ export interface CreditPolicy {
   buyerDirect: { advanceUpliftBps: number; maxAdvanceBps: number; marginDiscountBps: number; gradeDAdvanceBps: number; gradeDMarginBps: number };
   /** Company credit reviews (step 5). */
   review: CreditReviewPolicy;
+  /** Tadfuq's own funding and concentration rules (step 8). */
+  funding: { equityPiastres: number; maxLeverage: number };
+  concentration: { maxBuyerGroupPiastres: number; maxSectorShareBps: number; maxSingleBuyerShareBps: number; shareLimitsFromPiastres: number };
   /** Factoring operations (step 6). */
   operations: { defaultDaysPastDue: number; dilutionRepayBusinessDays: number; insurancePremiumBps: number; agreementVersion: string;
     /** Route 1: days the buyer has to confirm an invoice before the offer expires. */
@@ -116,6 +119,8 @@ export const defaultCreditPolicy: CreditPolicy = {
   offerValidityHours: 48,
   lateInterestMonthlyBps: 300,
   buyerDirect: { advanceUpliftBps: 1_000, maxAdvanceBps: 9_500, marginDiscountBps: 100, gradeDAdvanceBps: 6_500, gradeDMarginBps: 1_200 },
+  funding: { equityPiastres: 100_000_000 * EGP, maxLeverage: 9 },          // EGP 100m paid-up; FRA cap 9x
+  concentration: { maxBuyerGroupPiastres: 10_000_000 * EGP, maxSectorShareBps: 4_000, maxSingleBuyerShareBps: 2_000, shareLimitsFromPiastres: 20_000_000 * EGP },
   operations: { defaultDaysPastDue: 90, dilutionRepayBusinessDays: 5, insurancePremiumBps: 30, agreementVersion: 'assignment-v1', buyerConfirmationDays: 5, buyerTermsVersion: 'buyer-terms-v1' },
   review: {
     validityDays: 365,

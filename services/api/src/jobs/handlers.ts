@@ -103,10 +103,24 @@ export async function sendNotices(deps: Deps) {
   return svc.sendDueNotices();
 }
 
+/** Daily covenant and borrowing-base test of every funding line. */
+export async function checkFundingLines(deps: Deps) {
+  const { ApprovalService } = await import('../modules/approvals/approval-service.js');
+  const { OperationsService } = await import('../modules/factoring/operations-service.js');
+  const { FundingService } = await import('../modules/funding/funding-service.js');
+  const approvals = new ApprovalService(deps.store);
+  const ops = new OperationsService({
+    store: deps.store, approvals, loanCore: deps.loanCore, payments: deps.payments, registry: deps.registry, insurer: deps.insurer,
+    policy: deps.config.credit, creditLineId: 'BANK-LINE-1', collectionAccount: 'TADFUQ-COLLECTION-1', today: deps.today, notify: async () => {},
+  });
+  return new FundingService({ store: deps.store, approvals, ops, sms: deps.sms, email: deps.email, policy: deps.config.credit, today: deps.today }).checkLines();
+}
+
 export const JOBS = {
   'offers.expire': { every: '*/15 * * * *', run: (d: Deps) => expireOffers(d) },
   'eta.sync-all': { every: '30 1 * * *', run: (d: Deps) => syncAllEta(d) },
   'factoring.daily': { every: '30 6 * * *', run: (d: Deps) => factoringDailyRun(d) },                         // 06:30 Cairo, after the ETA sync
+  'funding.line-checks': { every: '45 6 * * *', run: (d: Deps) => checkFundingLines(d) },                    // 06:45 Cairo, after the factoring run
   'notices.send': { every: '15 * * * *', run: (d: Deps) => sendNotices(d) },                                  // hourly
   'credit.reviews-due': { every: '5 7 * * *', run: (d: Deps) => checkReviewsDue(d) },                          // 07:05 Cairo
   'payout-verifications.send': { every: '*/30 8-17 * * 0-4', run: (d: Deps) => sendPayoutVerifications(d) },   // Cairo banking hours, Sun–Thu   // 01:30 Cairo, after the ETA's daily cut

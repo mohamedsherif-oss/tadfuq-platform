@@ -34,7 +34,13 @@ export interface BankLineInput { bankRef: string; valueDate: string; amountPiast
  * dilution, default and acceleration, write-off and recoveries, credit
  * insurance. Everything that moves money writes the advance's ledger.
  */
+/** Picks the funding line for an advance at payout (set by the funding module). */
+export type LineAllocator = (req: FactoringRequest, pending: Map<string, number>) => Promise<{ lineId?: string; shareBps?: number; reason?: string }>;
+
 export class OperationsService {
+  private allocator?: LineAllocator;
+  setAllocator(a: LineAllocator) { this.allocator = a; }
+
   constructor(private readonly d: OperationsDeps) {
     d.approvals.register('payout.approve', (a, c) => this.sendBatch(a, c), (a, c) => this.batchRejected(a, c));
     d.approvals.register('payment.match', (a, c) => this.applyManualMatch(a, c), (a) => this.manualMatchRejected(a));
@@ -51,12 +57,21 @@ export class OperationsService {
 
   // --- Payout batches ---------------------------------------------------------------------------------
   /** Collects every signed advance and every rebate due into one batch, for a second person to approve. */
-  async prepareBatch(staff: Principal): Promise<{ batch: PayoutBatch; approval: Approval }> {
+  async prepareBatch(staff: Principal): Promise<{ batch: PayoutBatch; approval: Approval; unfunded: { requestId: string; reference: string; reason: string }[] }> {
     const items: PayoutItem[] = [];
+    const unfunded: { requestId: string; reference: string; reason: string }[] = [];
+    const lineFor = new Map<string, { lineId: string; shareBps: number }>();
+    const pending = new Map<string, number>();
     const signed = await this.d.store.factoring.byStatus(['accepted']);
     for (const req of signed.filter((r) => r.kind === 'factoring')) {
       const sme = (await this.d.store.smes.get(req.smeId))!;
       if (!sme.payoutIban) continue;
+      if (this.allocator) {
+        // Each advance is funded by a partner bank line with room; without one it waits for the next batch.
+        const a = await this.allocator(req, pending);
+        if (!a.lineId) { unfunded.push({ requestId: req.id, reference: req.reference, reason: a.reason ?? 'No funding line' }); continue; }
+        lineFor.set(req.id, { lineId: a.lineId, shareBps: a.shareBps ?? 10_000 });
+      }
       items.push({ kind: 'advance', requestId: req.id, smeId: sme.id, iban: sme.payoutIban, beneficiary: sme.payoutAccountHolder ?? sme.legalName,
         amountPiastres: req.advancePiastres - req.discountPiastres - req.feePiastres });
     }
@@ -68,7 +83,7 @@ export class OperationsService {
       if (!sme.payoutIban) continue;
       items.push({ kind: 'rebate', requestId: req.id, smeId: sme.id, iban: sme.payoutIban, beneficiary: sme.payoutAccountHolder ?? sme.legalName, amountPiastres: p.rebateDuePiastres });
     }
-    if (!items.length) throw conflict('Nothing to pay out');
+    if (!items.length) throw conflict(unfunded.length ? `Nothing can be paid out: ${unfunded.map((u) => `${u.reference} (${u.reason})`).join('; ')}` : 'Nothing to pay out');
     const batch: PayoutBatch = {
       id: this.d.store.newId(), status: 'prepared', items, totalPiastres: items.reduce((a, i) => a + i.amountPiastres, 0),
       preparedBy: staff.subject, preparedAt: new Date().toISOString(),
@@ -77,13 +92,14 @@ export class OperationsService {
       for (const it of items.filter((i) => i.kind === 'advance')) {
         const req = (await this.d.store.factoring.get(it.requestId))!;
         req.status = 'in_batch'; req.batchId = batch.id;
+        req.fundingLineId = lineFor.get(req.id)?.lineId; req.fundingShareBps = lineFor.get(req.id)?.shareBps;
         await this.d.store.factoring.put(req);
       }
       await this.d.store.payoutBatches.put(batch);
       const approval = await this.d.approvals.propose('payout.approve', 'payout_batch', batch.id, { items: items.length, totalPiastres: batch.totalPiastres }, staff);
       batch.approvalId = approval.id;
       await this.d.store.payoutBatches.put(batch);
-      return { batch, approval };
+      return { batch, approval, unfunded };
     });
   }
 
@@ -109,12 +125,12 @@ export class OperationsService {
         });
         req.loanCoreRef = contractId;
         const t = await this.d.payments.submitTransfer({
-          reference: `PAY-${req.reference}`, debit: { kind: 'tadfuq_credit_line', lineId: this.d.creditLineId }, creditIban: it.iban,
+          reference: `PAY-${req.reference}`, debit: { kind: 'tadfuq_credit_line', lineId: req.fundingLineId ?? this.d.creditLineId }, creditIban: it.iban,
           beneficiaryName: it.beneficiary, amountPiastres: it.amountPiastres, narrative: `Tadfuq advance ${req.reference}`, executionDate: today,
         });
         it.providerRef = t.providerRef; it.status = t.status; it.reason = t.reason;
         if (t.status !== 'accepted') {
-          req.status = 'accepted'; req.batchId = undefined;                         // back to the queue for the next batch
+          req.status = 'accepted'; req.batchId = undefined; req.fundingLineId = undefined;   // back to the queue for the next batch
           await this.d.store.factoring.put(req);
           continue;
         }
@@ -151,7 +167,7 @@ export class OperationsService {
     await this.d.store.payoutBatches.put(batch);
     for (const it of batch.items.filter((i) => i.kind === 'advance')) {
       const req = (await this.d.store.factoring.get(it.requestId))!;
-      if (req.status === 'in_batch') { req.status = 'accepted'; req.batchId = undefined; await this.d.store.factoring.put(req); }
+      if (req.status === 'in_batch') { req.status = 'accepted'; req.batchId = undefined; req.fundingLineId = undefined; await this.d.store.factoring.put(req); }
     }
     await this.d.store.audit.append({ actor: checker.subject, action: 'payout_batch.rejected', entity: 'payout_batch', entityId: batch.id, details: { reason: a.reason } });
   }

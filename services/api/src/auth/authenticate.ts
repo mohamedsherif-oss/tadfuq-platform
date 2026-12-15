@@ -3,7 +3,7 @@ import { createRemoteJWKSet, jwtVerify, type JWTPayload } from 'jose';
 import type { AuthConfig } from '../config/index.js';
 import type { KeyValue } from '../infra/kv.js';
 import { AppError } from '../lib/errors.js';
-import { BUYER_PERMISSIONS, can, STAFF_ROLES, type BuyerPermission, type Permission } from './permissions.js';
+import { BANK_PERMISSIONS, BUYER_PERMISSIONS, can, STAFF_ROLES, type BankPermission, type BuyerPermission, type Permission } from './permissions.js';
 
 /** Who is calling. Built from a verified Keycloak token (or dev headers in development). */
 export interface Principal {
@@ -20,6 +20,8 @@ export interface Principal {
   companyRoles: Record<string, string[]>;
   /** Buyer Portal: role at each buyer (counterparty id), from buyer_users. */
   buyerRoles: Record<string, string[]>;
+  /** Partner Bank Portal: role at each partner bank, from bank_users. */
+  bankRoles: Record<string, string[]>;
   sessionId?: string;
   /** Factors Keycloak already checked (e.g. pwd, otp, webauthn). */
   amr: string[];
@@ -44,7 +46,7 @@ export const forbidden = (msg: string) => new AppError(403, 'forbidden', msg);
 const STRONG_AMR = ['webauthn', 'hwk', 'otp', 'mfa'];
 
 /** Looks up a customer user's active memberships: company id and role. */
-export type MembershipLookup = (subject: string) => Promise<{ kind: 'sme' | 'buyer'; id: string; role: string }[]>;
+export type MembershipLookup = (subject: string) => Promise<{ kind: 'sme' | 'buyer' | 'bank'; id: string; role: string }[]>;
 
 export function registerAuth(app: FastifyInstance, cfg: AuthConfig, kv: KeyValue, memberships: MembershipLookup) {
   const verifiers = cfg.mode === 'keycloak' ? {
@@ -60,6 +62,7 @@ export function registerAuth(app: FastifyInstance, cfg: AuthConfig, kv: KeyValue
       // Tadfuq's records decide company access and roles. In dev mode headers may add test companies.
       for (const m of await memberships(p.subject)) {
         if (m.kind === 'buyer') { p.buyerRoles[m.id] = [m.role]; continue; }
+        if (m.kind === 'bank') { p.bankRoles[m.id] = [m.role]; continue; }
         p.companyRoles[m.id] = [m.role];
         if (!p.companies.includes(m.id)) p.companies.push(m.id);
       }
@@ -89,6 +92,16 @@ export function authorizeBuyer(req: FastifyRequest, permission: BuyerPermission,
   const roles = p.buyerRoles[counterpartyId];
   if (!roles) throw forbidden('You are not a user of this buyer');
   if (!roles.some((r) => (BUYER_PERMISSIONS[permission] as readonly string[]).includes(r))) throw forbidden(`Your role at this buyer can't do this (${permission})`);
+  return p;
+}
+
+/** Partner Bank Portal: throws 403 unless the caller is a user of this bank with a role that has the permission. */
+export function authorizeBank(req: FastifyRequest, permission: BankPermission, bankId: string): Principal {
+  const p = principalOf(req);
+  if (p.realm !== 'customers') throw forbidden('This is for partner bank users');
+  const roles = p.bankRoles[bankId];
+  if (!roles) throw forbidden('You are not a user of this bank');
+  if (!roles.some((r) => (BANK_PERMISSIONS[permission] as readonly string[]).includes(r))) throw forbidden(`Your role at this bank can't do this (${permission})`);
   return p;
 }
 
@@ -142,6 +155,7 @@ export function principalFromClaims(c: JWTPayload, realm: 'staff' | 'customers')
     companies: [],
     companyRoles: {},
     buyerRoles: {},
+    bankRoles: {},
     sessionId: (c as { sid?: string }).sid,
     amr,
     // Staff sign in with password + authenticator app, enforced by the staff realm itself.
@@ -168,6 +182,7 @@ function fromDevHeaders(req: FastifyRequest): Principal {
     companies,
     companyRoles: Object.fromEntries(companies.map((c) => [c, roles])),
     buyerRoles: {},
+    bankRoles: {},
     sessionId: h('x-session'),
     amr: [],
     secondFactor: realm === 'staff' || h('x-second-factor') !== 'pending',

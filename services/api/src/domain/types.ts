@@ -36,6 +36,9 @@ export interface Counterparty {
   iscoreCheckedAt?: string;
   /** Registered buyers confirm invoices and pay Tadfuq directly (collection route 1). */
   buyerPortalStatus?: 'not_registered' | 'invited' | 'pending_verification' | 'registered' | 'suspended';
+  /** For concentration limits. */
+  sector?: string;
+  groupName?: string;
   /** Who to notify at an unregistered buyer (notices of assignment). */
   contact?: { name?: string; phone?: string; email?: string; address?: string };
   /** The Buyer Portal terms the buyer signed: it pays Tadfuq for invoices assigned to it. */
@@ -121,6 +124,10 @@ export interface FactoringRequest {
   dueDate?: string;
   agreement?: { documentHash: string; signatureRef: string; signedBy: string; signedAt: string; version: string };
   batchId?: string;
+  /** The partner bank line that funds this advance. */
+  fundingLineId?: string;
+  /** Share of the advance drawn from that line; the rest is Tadfuq's own funds. */
+  fundingShareBps?: number;
   insurance?: { insurer: string; policyRef: string; coveredPiastres: number; premiumPiastres: number; claimRef?: string; claimStatus?: string };
   /** The buyer must be sent a notice of assignment (route notified at payout; any route at default). Sent in step 7. */
   noticeDue?: boolean;
@@ -241,7 +248,7 @@ export interface Approval {
 }
 export type ApprovalKind =
   | 'credit.approve' | 'credit.change_terms' | 'payout.approve' | 'payout_account.change'
-  | 'settings.change' | 'staff.change' | 'writeoff.approve' | 'report.approve' | 'aml.high_risk_decision' | 'payment.match';
+  | 'settings.change' | 'staff.change' | 'writeoff.approve' | 'report.approve' | 'aml.high_risk_decision' | 'payment.match' | 'funding_line.change';
 
 /** One sign-in or step-up attempt (FRA Decision 140 of 2023: time, device, network, location). */
 export interface SignInEvent {
@@ -435,4 +442,54 @@ export interface AssignmentNotice {
   sentAt: string;
   acknowledgedAt?: string;
   acknowledgedBy?: string;
+}
+
+export interface PartnerBank { id: Id; name: string; code: string; createdBy: string; createdAt: string }
+
+export interface LineEligibility {
+  grades: ('A' | 'B' | 'C' | 'D')[];
+  maxTenorDays: number;
+  maxDaysPastDue: number;           // receivables later than this leave the borrowing base
+  excludedSectors: string[];
+  routes: CollectionRoute[];
+}
+
+export interface LineCovenants {
+  maxPar30Bps: number;              // share of outstanding 30+ days past due
+  maxSingleBuyerShareBps: number;   // largest buyer's share of the line's receivables
+  maxLeverage: number;              // Tadfuq's total borrowing / equity
+  shareTestsFromPiastres: number;   // share-based tests apply once the line has drawn this much
+}
+
+export interface FundingLine {
+  id: Id;
+  bankId: Id;
+  name: string;
+  limitPiastres: number;
+  costBps: number;
+  advanceRateBps: number;
+  eligibility: LineEligibility;
+  covenants: LineCovenants;
+  startsOn: string;
+  maturesOn: string;
+  status: 'active' | 'held_by_bank' | 'covenant_breach' | 'closed';
+  holdReason?: string;
+  priority: number;
+  createdAt: string;
+}
+
+export interface LineCheck { id: Id; lineId: Id; checkedOn: string; metrics: Record<string, number>; breaches: string[]; createdAt: string }
+
+export interface BankUser {
+  id: Id;
+  bankId: Id;
+  subject?: string;
+  phone: string;
+  fullName: string;
+  email?: string;
+  role: 'bank_admin' | 'bank_viewer';
+  status: 'invited' | 'active' | 'removed';
+  invitedBy?: string;
+  createdAt: string;
+  updatedAt: string;
 }

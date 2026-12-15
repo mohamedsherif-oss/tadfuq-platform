@@ -17,13 +17,14 @@ services/api/       TypeScript, Node 22, Fastify 5, Zod. Domain logic and HTTP A
                     credit (invoice scoring, company reviews), factoring (offers, signing; operations: payout batches,
                     collections and matching, late interest, dilution, default, write-off; advance-account.ts = the money
                     position of an advance from its ledger), buyers (Buyer Portal, invoice confirmations, notices of
-                    assignment), payments, cashflow, approvals (maker-checker)
+                    assignment), funding (partner banks, funding lines, borrowing base, covenants, concentration, Partner Bank Portal),
+                    payments, cashflow, approvals (maker-checker)
   src/repositories/ Store interface (async): PostgreSQL (pg-store.ts) and in-memory (tests)
   src/jobs/         background jobs; src/worker.ts runs them on BullMQ
   src/db/migrate.ts applies db/migrations in order, refuses edited migrations
   test/             vitest: unit, API flows, platform (auth, idempotency, Fineract), PostgreSQL guarantees
 services/forecast/  Python, FastAPI, NumPy. Monte Carlo cash-flow forecast (model "mc-delay-v0.1")
-db/migrations/      PostgreSQL schema (001_init, 002_foundation, 003_onboarding, 004_credit, 005_factoring_core, 006_buyer_portal). Never edit one that has run: add a new file
+db/migrations/      PostgreSQL schema (001_init, 002_foundation, 003_onboarding, 004_credit, 005_factoring_core, 006_buyer_portal, 007_funding). Never edit one that has run: add a new file
 infra/keycloak/     the two realms (tadfuq-customers, tadfuq-staff), imported on start
 infra/fineract/     one-time product and charge set-up
 docs/               CONTEXT.md (background and decisions)
@@ -33,7 +34,7 @@ docs/               CONTEXT.md (background and decisions)
 
 ```bash
 cd services/api && npm install && npm run dev      # seeds demo SME "Nile Snacks Co."; in-memory unless DATABASE_URL is set
-cd services/api && npm test && npm run typecheck   # 74 tests, in-memory (PostgreSQL- and Keycloak-only ones skip)
+cd services/api && npm test && npm run typecheck   # 83 tests, in-memory (PostgreSQL- and Keycloak-only ones skip)
 TEST_KEYCLOAK_URL=http://localhost:8080 npm test   # adds the live Keycloak directory test
 cd services/api && npm run test:pg                 # same tests on PostgreSQL + Redis (local servers)
 cd services/api && npm run migrate                 # apply migrations to DATABASE_URL
@@ -55,6 +56,8 @@ Run the tests (in-memory and `test:pg`) and the typecheck before every commit. A
 - **Maker-checker** (`ApprovalService`, `approvals` table) on: every credit approval (officer proposes, head of credit approves), terms changes, payout-account changes, payouts, write-offs, all settings changes, staff and role changes, FRA reports, high-risk AML decisions; customers' supplier payments ≥ EGP 100k need two approvers. The maker can never be the checker (API and database both refuse).
 - **Buyer Portal access is separate from SME access**: `buyer_users` (buyer_admin, buyer_approver, buyer_viewer, per buyer), checked with `authorizeBuyer(req, perm, counterpartyId)` and `BUYER_PERMISSIONS`. Buyers sign in through the customers realm. Route 1 offers can only be signed after the registered buyer confirms every invoice; a dispute closes the offer.
 - **Notices of assignment** are sent by the `notices.send` job for every advance with `noticeDue` (route 2 notified at payout; any route at default or acceleration): portal + SMS for registered buyers, SMS/email to the buyer contact otherwise, and registered courier at default or when there is no other channel. A notified offer needs a buyer contact first.
+- **Partner Bank Portal access is separate too**: `bank_users` (bank_admin, bank_viewer, per partner bank), checked with `authorizeBank(req, perm, bankId)` and `BANK_PERMISSIONS`. A bank sees only its own lines, their covenant tests and the loan tape; a bank admin can put its line on hold.
+- **Every advance is funded from a line, within limits.** At payout the batch picks an active, eligible line with headroom under its limit and borrowing base (bank advance rate × eligible receivables), within the leverage cap on equity; the line funds what its base allows and Tadfuq's own money the rest. No line → the advance stays unfunded and waits. Offers are refused when they would break a buyer-group, sector or single-buyer concentration limit, or when no funding is available. Line set-up and changes need maker-checker; covenants are tested daily and a breach stops drawings and tells the bank.
 - **Company access and roles live in Tadfuq's database** (`company_users`: owner, signatory, finance_manager, viewer, per company), not in Keycloak. Customers' `authorize(req, perm, smeId)` checks the role in that company. Invitations are by mobile number and are claimed when that verified number signs in.
 - **Authentication:** Keycloak, two realms. Customers: password + a second step (passkey/"this phone" in Keycloak, or the API's SMS code + location or selfie). Staff: password + authenticator app, enforced by the realm. `AUTH_MODE=dev` header auth exists for development and tests only and is refused in production. Permissions live in `src/auth/permissions.ts`; check them on every route with `authorize()`.
 - **Secrets at rest are encrypted** (ETA credentials: AES-256-GCM, `FIELD_ENCRYPTION_KEY`). Never log OTPs, passwords or full IBANs.
@@ -95,6 +98,7 @@ These are planning assumptions; the head of credit will own them.
 ## Where things stand and what's next
 
 Done: starter codebase, clickable demo, demo video, design docs (links in `docs/CONTEXT.md`).
+Done 15 Dec 2026, step 8 (funding): partner banks and funding lines (limit, cost, advance rate, eligibility by grade, tenor, days past due, sector and route, covenants PAR30, single-buyer share, leverage; maker-checker on set-up and changes), line chosen at payout with partial funding up to the borrowing base (`fundingLineId`, `fundingShareBps`; payout debits that line), unfunded advances held back, leverage cap on equity (`credit.funding`), concentration limits at offer by buyer group, sector and single buyer plus a funding-available check (`credit.concentration`; buyers classified by sector and group by staff), daily covenant test job `funding.line-checks` (breach stops drawings, cure reopens, bank told by SMS/email), portfolio report, Partner Bank Portal (bank users invited by staff and claimed by mobile, lines with metrics, covenant test history, invoice-level loan tape CSV, hold/release). Demo seed adds a demo bank and a EGP 50m line. Equity, leverage, concentration limits and line terms are placeholders for the CFO and the banks.
 Done 15 Dec 2026, step 7 (Buyer Portal and notices): buyer invitations by the SME (only buyers it has invoiced) or by staff, buyer users and roles, Buyer Portal terms e-signed by the buyer admin (pay Tadfuq only, honest confirmation, no set-off), verification by Tadfuq staff (not the signer), route-1 offers held for buyer confirmation (5 days) with disputes closing the offer, buyer worklist (to confirm, to pay, where to pay, paid), notices of assignment with content hash, bilingual instruction, delivery by portal/SMS/email/courier, acknowledgement and courier tracking, buyer contact required for notified offers, collection account in config (`COLLECTION_IBAN`).
 Done 15 Dec 2026, step 6 (factoring core): signing (assignment agreement terms + hash, e-signature code, FRA freeze), payout batches with maker-checker (booking in the loan core, transfer, credit-insurance cover, SMS), collection account import (lines or CSV) with automatic matching by TQ- reference or invoice number and two-person manual matching, allocation (late interest first), settlement releases the registry and marks the buyer's invoices paid on routes where the buyer paid Tadfuq, rebates in the next batch, daily run (dilution from new credit notes due in 5 Egyptian business days, late interest 3%/month per day, default at 90 days with acceleration of other advances, facility suspended, insurance claim, buyer notice flagged), write-off with maker-checker (Decision 137) and recoveries. Notices of assignment are flagged (`noticeDue`) and sent in step 7.
 Done 15 Dec 2026, step 5 (credit engine v2): company credit reviews (initial and annual) gathering I-Score and bank statements (CSV analysed: inflows, balances, returned cheques, coverage of ETA turnover; PDFs flagged for the officer), seller score breakdown, hard stops and flags, officer proposes approve/decline with a limit, head of credit decides (maker-checker), facility with limit and review date, daily job for review notices and expiry, facility shown to customers, buyer bureau refresh, collection-route pricing (route 1: +10 points capped at 95%, lower margin, D allowed; D rate and margin discount are placeholders), terms 15–120 days, late interest 3%/month in policy.
@@ -102,7 +106,6 @@ Done 15 Dec 2026, step 4 (onboarding): sign-up by SMS code (account created in K
 Done 15 Dec 2026 (branch build/r0-foundation), build steps 0–3: PostgreSQL store and migrations, Redis (idempotency, locks, rate limits, BullMQ worker), Keycloak realms and token checks, roles and permissions, FRA 140 second step, maker-checker, hash-chained audit, Fineract adapter, CI.
 
 Build plan (one step at a time, tests and a commit at the end of each):
-8. Funding lines, concentration limits, Partner Bank Portal.
 9. Supplier payments and the cash-flow forecast in the portal.
 10. Accounting: Odoo adapter. 11. Compliance: AML/CFT, complaints, FRA reports, data protection (Law 151, Decrees 139/141). 12. Front ends (EN/AR). 13. Deployment on Huawei Cloud Cairo.
 

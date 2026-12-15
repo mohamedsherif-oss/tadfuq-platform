@@ -58,6 +58,10 @@ export const PERMISSIONS = {
   'buyers.invite': { staff: ['admin', 'operations', 'credit'], customer: ['owner', 'finance_manager'] },
   'buyers.verify': { staff: ['admin', 'operations', 'credit', 'head_of_credit'], customer: [] },
   'notices.manage': { staff: ['admin', 'operations', 'finance'], customer: [] },
+  // Funding (step 8)
+  'funding.read': { staff: FIN_STAFF, customer: [] },
+  'funding.manage': { staff: ['admin', 'finance'], customer: [] },
+  'funding.approve': { staff: ['admin', 'finance', 'head_of_credit'], customer: [] },
   // Supplier payments
   'suppliers.manage': { staff: [], customer: ['owner', 'finance_manager'] },
   'supplier_payments.create': { staff: [], customer: ['owner', 'signatory', 'finance_manager'] },
@@ -91,3 +95,11 @@ export const BUYER_PERMISSIONS = {
 } as const satisfies Record<string, readonly (typeof BUYER_ROLES)[number][]>;
 
 export type BuyerPermission = keyof typeof BUYER_PERMISSIONS;
+
+/** Partner Bank Portal roles, per bank. */
+export const BANK_PERMISSIONS = {
+  'bank.read': ['bank_admin', 'bank_viewer'],
+  'bank.hold': ['bank_admin'],
+} as const satisfies Record<string, readonly ('bank_admin' | 'bank_viewer')[]>;
+
+export type BankPermission = keyof typeof BANK_PERMISSIONS;

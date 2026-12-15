@@ -13,7 +13,7 @@ import type { LoanCore } from './adapters/loan-core.js';
 import type { PaymentProvider, ScreeningProvider } from './adapters/payments.js';
 import type { SmsSender } from './adapters/sms.js';
 import type { DocumentStorage } from './adapters/storage.js';
-import { authorize, authorizeBuyer, principalOf, registerAuth } from './auth/authenticate.js';
+import { authorize, authorizeBank, authorizeBuyer, principalOf, registerAuth } from './auth/authenticate.js';
 import { BUYER_PERMISSIONS, can, PERMISSIONS, type BuyerPermission, type Permission } from './auth/permissions.js';
 import { StepUpService } from './auth/step-up.js';
 import type { AppConfig } from './config/index.js';
@@ -28,6 +28,7 @@ import { ApprovalService } from './modules/approvals/approval-service.js';
 import { OnboardingService, type OwnerInput } from './modules/onboarding/onboarding-service.js';
 import { BuyerService } from './modules/buyers/buyer-service.js';
 import { CashflowService } from './modules/cashflow/cashflow-service.js';
+import { FundingService } from './modules/funding/funding-service.js';
 import { CreditReviewService, reviewView } from './modules/credit/credit-review-service.js';
 import type { AdvancePosition } from './modules/factoring/advance-account.js';
 import { FactoringService } from './modules/factoring/factoring-service.js';
@@ -104,6 +105,9 @@ export function buildApp(deps: Deps): FastifyInstance {
     store: deps.store, esign: deps.esign, sms: deps.sms, email: deps.email, policy: credit, collectionAccount: deps.config.collectionAccount,
     today: deps.today, notifySme: (smeId, en, ar) => onboarding.notifyCompany(smeId, en, ar),
   });
+  const funding = new FundingService({ store: deps.store, approvals, ops, sms: deps.sms, email: deps.email, policy: credit, today: deps.today });
+  ops.setAllocator((r, pending) => funding.chooseLine(r, pending));
+  factoring.setConcentrationCheck((buyer, advance, pending) => funding.concentrationReasons(buyer, advance, pending));
   const reviews = new CreditReviewService({
     store: deps.store, kv: deps.kv, bureau: deps.bureau, storage: deps.storage, approvals, credit, onboarding: deps.config.onboarding,
     today: deps.today, notify: (smeId, en, ar) => onboarding.notifyCompany(smeId, en, ar),
@@ -138,6 +142,7 @@ export function buildApp(deps: Deps): FastifyInstance {
   registerAuth(app, deps.config.auth, deps.kv, async (subject) => [
     ...(await deps.store.companyUsers.bySubject(subject)).filter((u) => u.status === 'active').map((u) => ({ kind: 'sme' as const, id: u.smeId, role: u.role })),
     ...(await deps.store.buyerUsers.bySubject(subject)).filter((u) => u.status === 'active').map((u) => ({ kind: 'buyer' as const, id: u.counterpartyId, role: u.role })),
+    ...(await deps.store.bankUsers.bySubject(subject)).filter((u) => u.status === 'active').map((u) => ({ kind: 'bank' as const, id: u.bankId, role: u.role })),
   ]);
   registerIdempotency(app, deps.kv, (req) => principalOf(req).subject);
   app.addHook('preHandler', async (req) => {
@@ -183,7 +188,12 @@ export function buildApp(deps: Deps): FastifyInstance {
       return { counterpartyId: id, legalName: b?.legalName, status: b?.buyerPortalStatus ?? 'not_registered', roles,
         permissions: (Object.keys(BUYER_PERMISSIONS) as BuyerPermission[]).filter((k) => roles.some((r) => (BUYER_PERMISSIONS[k] as readonly string[]).includes(r))) };
     }));
-    return { subject: p.subject, realm: p.realm, username: p.username, secondFactor: p.secondFactor, companies, buyers };
+    for (const bankId of await funding.claimInvitations(p.subject, p.phone)) {
+      const u = (await deps.store.bankUsers.bySubject(p.subject)).find((x) => x.bankId === bankId);
+      if (u) p.bankRoles[bankId] = [u.role];
+    }
+    const banks = await Promise.all(Object.entries(p.bankRoles).map(async ([id, roles]) => ({ bankId: id, name: (await deps.store.banks.get(id))?.name, roles })));
+    return { subject: p.subject, realm: p.realm, username: p.username, secondFactor: p.secondFactor, companies, buyers, banks };
   });
 
   app.get('/me/sign-ins', { config: { firstFactorOnly: true } }, async (req) => deps.store.signIns.bySubject(actor(req)));
@@ -438,6 +448,101 @@ export function buildApp(deps: Deps): FastifyInstance {
   app.post('/buyer/:counterpartyId/notices/:noticeId/acknowledge', async (req) =>
     buyersSvc.acknowledge(authorizeBuyer(req, 'buyer.read', buyerParam(req)), buyerParam(req), (req.params as { noticeId: string }).noticeId));
 
+  // --- Funding: partner banks, lines, portfolio (step 8) ----------------------------------------------------
+  const lineSpec = z.object({
+    bankId: z.string(), name: z.string().min(3).max(100), limit: egp, costBps: z.number().int().min(0).max(10_000),
+    advanceRateBps: z.number().int().min(1).max(10_000), startsOn: isoDay, maturesOn: isoDay, priority: z.number().int().min(1).max(1000).default(100),
+    eligibility: z.object({
+      grades: z.array(z.enum(['A', 'B', 'C', 'D'])).min(1), maxTenorDays: z.number().int().min(15).max(365), maxDaysPastDue: z.number().int().min(0).max(180),
+      excludedSectors: z.array(z.string()).default([]), routes: z.array(z.enum(['buyer_direct', 'notified', 'undisclosed'])).min(1),
+    }),
+    covenants: z.object({
+      maxPar30Bps: z.number().int().min(0).max(10_000), maxSingleBuyerShareBps: z.number().int().min(0).max(10_000),
+      maxLeverage: z.number().min(1).max(20), shareTestsFromPiastres: z.number().int().min(0).default(0),
+    }),
+    status: z.enum(['active', 'closed']).optional(),
+  });
+
+  app.post('/funding/banks', async (req, reply) => {
+    const p = authorize(req, 'funding.manage');
+    return reply.status(201).send(await funding.createBank(p, z.object({ name: z.string().min(3), code: z.string().min(2).max(10) }).parse(req.body)));
+  });
+
+  app.post('/funding/banks/:bankId/users', async (req, reply) => {
+    const p = authorize(req, 'funding.manage');
+    const body = z.object({ fullName: z.string().min(3).max(120), phone: mobile, email: z.string().email().optional(), role: z.enum(['bank_admin', 'bank_viewer']) }).parse(req.body);
+    return reply.status(201).send(await funding.inviteBankUser(p, (req.params as { bankId: string }).bankId, body));
+  });
+
+  app.post('/funding/lines', async (req, reply) => {
+    const p = authorize(req, 'funding.manage');
+    const { limit, ...b } = lineSpec.parse(req.body);
+    return reply.status(202).send(await funding.proposeLine(p, { ...b, limitPiastres: Math.round(limit * 100) }));
+  });
+
+  app.put('/funding/lines/:lineId', async (req, reply) => {
+    const p = authorize(req, 'funding.manage');
+    const { limit, ...b } = lineSpec.parse(req.body);
+    return reply.status(202).send(await funding.proposeLine(p, { ...b, limitPiastres: Math.round(limit * 100), lineId: (req.params as { lineId: string }).lineId }));
+  });
+
+  app.get('/funding/lines', async (req) => {
+    authorize(req, 'funding.read');
+    const rows = await funding.portfolio();
+    return Promise.all((await deps.store.fundingLines.all()).map(async (l) => {
+      const m = await funding.lineMetrics(l, rows);
+      return { ...l, metrics: m, breaches: funding.breaches(l, m) };
+    }));
+  });
+
+  app.post('/funding/lines/check', async (req) => { authorize(req, 'funding.manage'); return funding.checkLines(); });
+
+  app.get('/funding/portfolio', async (req) => { authorize(req, 'funding.read'); return funding.portfolioReport(); });
+
+  app.put('/buyers/:counterpartyId/classification', async (req) => {
+    const p = authorize(req, 'funding.manage');
+    const body = z.object({ sector: z.string().min(2).max(60).optional(), groupName: z.string().min(2).max(120).optional() }).parse(req.body);
+    const b = await deps.store.counterparties.get((req.params as { counterpartyId: string }).counterpartyId);
+    if (!b) throw notFound('Buyer');
+    Object.assign(b, body);
+    await deps.store.counterparties.put(b);
+    await deps.store.audit.append({ actor: p.subject, action: 'buyer.classified', entity: 'counterparty', entityId: b.id, details: body });
+    return b;
+  });
+
+  // --- Partner Bank Portal ---------------------------------------------------------------------------------
+  const bankParam = (req: FastifyRequest) => (req.params as { bankId: string }).bankId;
+  app.get('/bank/:bankId/lines', async (req) => {
+    authorizeBank(req, 'bank.read', bankParam(req));
+    const rows = await funding.portfolio();
+    return Promise.all((await deps.store.fundingLines.byBank(bankParam(req))).map(async (l) => {
+      const m = await funding.lineMetrics(l, rows);
+      return { id: l.id, name: l.name, status: l.status, holdReason: l.holdReason, startsOn: l.startsOn, maturesOn: l.maturesOn, costBps: l.costBps,
+        advanceRateBps: l.advanceRateBps, eligibility: l.eligibility, covenants: l.covenants, metrics: m, breaches: funding.breaches(l, m) };
+    }));
+  });
+
+  app.get('/bank/:bankId/lines/:lineId/tape.csv', async (req, reply) => {
+    authorizeBank(req, 'bank.read', bankParam(req));
+    const lineId = (req.params as { lineId: string }).lineId;
+    const body = await funding.tapeCsv(bankParam(req), lineId);
+    await deps.store.audit.append({ actor: actor(req), action: 'bank.tape_downloaded', entity: 'funding_line', entityId: lineId, details: {} });
+    return reply.header('content-type', 'text/csv; charset=utf-8').header('content-disposition', `attachment; filename="tadfuq-loan-tape-${deps.today()}.csv"`).send(body);
+  });
+
+  app.get('/bank/:bankId/lines/:lineId/checks', async (req) => {
+    authorizeBank(req, 'bank.read', bankParam(req));
+    const line = await deps.store.fundingLines.get((req.params as { lineId: string }).lineId);
+    if (!line || line.bankId !== bankParam(req)) throw notFound('Line');
+    return deps.store.lineChecks.byLine(line.id);
+  });
+
+  app.post('/bank/:bankId/lines/:lineId/hold', async (req) => {
+    const p = authorizeBank(req, 'bank.hold', bankParam(req));
+    const body = z.object({ hold: z.boolean(), reason: z.string().max(500).optional() }).parse(req.body);
+    return funding.setHold(p, bankParam(req), (req.params as { lineId: string }).lineId, body.hold, body.reason);
+  });
+
   // --- Team: the owner invites users and sets their role ------------------------------------------
   app.get('/smes/:smeId/users', async (req) => onboarding.listUsers((await smeFor(req, 'company.read')).id));
 
@@ -591,8 +696,8 @@ export function buildApp(deps: Deps): FastifyInstance {
   // --- Factoring operations: payouts, collections, write-off (step 6) ---------------------------------------
   app.post('/payout-batches', { config: { idempotent: true } }, async (req, reply) => {
     const p = authorize(req, 'payouts.prepare');
-    const { batch, approval } = await withLock(deps.kv, 'payout-batch', 120, () => ops.prepareBatch(p));
-    return reply.status(201).send({ ...batch, total: toEgp(batch.totalPiastres), approvalId: approval.id });
+    const { batch, approval, unfunded } = await withLock(deps.kv, 'payout-batch', 120, () => ops.prepareBatch(p));
+    return reply.status(201).send({ ...batch, total: toEgp(batch.totalPiastres), approvalId: approval.id, unfunded });
   });
 
   app.get('/payout-batches', async (req) => {

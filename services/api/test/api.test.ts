@@ -61,7 +61,9 @@ describe('factoring flow', () => {
     expect(done.position).toMatchObject({ advance: offer.advancePiastres / 100, totalDue: offer.advancePiastres / 100 });
     expect((deps.loanCore as MockLoanCore).booked[0].principalPiastres).toBe(offer.advancePiastres);
     const transfer = (deps.payments as MockPaymentProvider).submitted[0];
-    expect(transfer.debit).toEqual({ kind: 'tadfuq_credit_line', lineId: 'BANK-LINE-1' });
+    const [line] = await deps.store.fundingLines.all();
+    expect(transfer.debit).toEqual({ kind: 'tadfuq_credit_line', lineId: line.id });                  // funded by the demo bank line
+    expect((await deps.store.factoring.get(offer.id))!.fundingLineId).toBe(line.id);
     expect(transfer.amountPiastres).toBe(offer.advancePiastres - offer.discountPiastres - offer.feePiastres);
 
     // The same invoice cannot be financed twice: the registry now shows it frozen.

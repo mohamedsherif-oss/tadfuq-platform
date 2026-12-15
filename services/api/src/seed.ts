@@ -16,8 +16,10 @@ export async function seedDemo(deps: Deps): Promise<{ smeId: string }> {
   const { docs, payments } = demoData(today);
   deps.eta.setDocuments(docs);
 
+  await seedFunding(deps, today);
   const existing = await deps.store.smes.byTaxNo(DEMO.sme.taxRegistrationNo);
   if (existing) return { smeId: existing.id };   // already seeded (PostgreSQL keeps data between runs)
+
 
   const smeId = deps.store.newId();
   const sme = await deps.store.smes.put({
@@ -39,4 +41,17 @@ export async function seedDemo(deps: Deps): Promise<{ smeId: string }> {
     if (inv) await invoices.markPaid(inv.id, p.paidAt, 'seed');
   }
   return { smeId };
+}
+
+/** A demo partner bank and its line, so advances can be funded (added once, also to older demo databases). */
+async function seedFunding(deps: Deps, today: string) {
+  if ((await deps.store.banks.all()).length) return;
+  const bankId = deps.store.newId();
+  await deps.store.banks.put({ id: bankId, name: 'Partner Bank (demo)', code: 'DEMO', createdBy: 'seed', createdAt: new Date().toISOString() });
+  await deps.store.fundingLines.put({
+    id: deps.store.newId(), bankId, name: 'Demo revolving line', limitPiastres: 50_000_000 * 100, costBps: 2_400, advanceRateBps: 9_000,
+    eligibility: { grades: ['A', 'B', 'C', 'D'], maxTenorDays: 120, maxDaysPastDue: 30, excludedSectors: [], routes: ['buyer_direct', 'notified', 'undisclosed'] },
+    covenants: { maxPar30Bps: 500, maxSingleBuyerShareBps: 2_500, maxLeverage: 9, shareTestsFromPiastres: 20_000_000 * 100 },
+    startsOn: addDays(today, -30), maturesOn: addDays(today, 700), status: 'active', priority: 100, createdAt: new Date().toISOString(),
+  });
 }

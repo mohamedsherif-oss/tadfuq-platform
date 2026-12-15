@@ -73,7 +73,7 @@ export async function setup(opts: { seed?: boolean } = {}) {
   const kv: KeyValue = REDIS_URL ? new RedisKeyValue(REDIS_URL, `test:${randomUUID().slice(0, 8)}:`) : new MemoryKeyValue();
 
   const deps: Deps = {
-    config: { ...loadConfig({ NODE_ENV: 'test' }), env: 'test' },
+    config: structuredClone({ ...loadConfig({ NODE_ENV: 'test' }), env: 'test' as const }),   // a copy: tests may change policy
     store,
     kv,
     eta: new MockEtaClient(),

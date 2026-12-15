@@ -113,6 +113,13 @@ Money-moving calls (`/factoring/:id/accept`, supplier payments) need an `Idempot
 | GET / POST | `/buyers?status=`, `/buyers/:id/invite`, `/buyers/:id/verify` | Staff: buyers waiting for verification, invite, approve or reject |
 | GET | `/buyer/:id`, `/buyer/:id/worklist` | Buyer Portal: profile and where to pay; invoices to confirm and to pay |
 | POST | `/buyer/:id/terms/start`, `/buyer/:id/terms/sign` | Buyer admin signs the Buyer Portal terms with an e-signature code |
+| POST | `/funding/banks`, `/funding/banks/:bankId/users` | Staff add a partner bank and invite its users |
+| POST / PUT | `/funding/lines`, `/funding/lines/:lineId` | Propose a funding line or a change (second person approves) |
+| GET | `/funding/lines`, `/funding/portfolio` | Lines with drawn, borrowing base, available, PAR30, covenants; portfolio concentrations and leverage |
+| POST | `/funding/lines/check` | Run the covenant test now (also a daily job) |
+| PUT | `/buyers/:counterpartyId/classification` | Staff set a buyer's sector and group for concentration limits |
+| GET | `/bank/:bankId/lines`, `.../:lineId/checks`, `.../:lineId/tape.csv` | Partner Bank Portal: lines, covenant test history, invoice-level loan tape |
+| POST | `/bank/:bankId/lines/:lineId/hold` | Bank admin puts its line on hold or lifts the hold |
 | POST | `/buyer/:id/invoices/:invoiceId/answer` | Buyer confirms or disputes an invoice offered on route 1 |
 | POST | `/buyer/:id/users` | Buyer admin adds users (approver, viewer) |
 | GET / POST | `/buyer/:id/notices`, `.../:noticeId/acknowledge` | Notices of assignment and acknowledging them |

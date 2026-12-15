@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type {
-  Approval, AssignmentNotice, AuditEntry, BankTransaction, BureauReport, BuyerUser, CompanyUser, InvoiceConfirmation, LedgerEntry, PayoutBatch, Counterparty, CreditAssessment, CreditReview, FactoringRequest, Id, IdentityCheck, Invoice,
+  Approval, AssignmentNotice, AuditEntry, BankTransaction, BankUser, BureauReport, BuyerUser, FundingLine, LineCheck, PartnerBank, CompanyUser, InvoiceConfirmation, LedgerEntry, PayoutBatch, Counterparty, CreditAssessment, CreditReview, FactoringRequest, Id, IdentityCheck, Invoice,
   PayoutVerification, SignInEvent, Sme, SmeDocument, SmeOwner, SmeSupplier, SupplierPayment,
 } from '../domain/types.js';
 
@@ -45,6 +45,14 @@ export interface Store {
     byCounterparty(counterpartyId: Id): Promise<BuyerUser[]>;
     bySubject(subject: string): Promise<BuyerUser[]>;
     invitedByPhone(phone: string): Promise<BuyerUser[]>;
+  };
+  banks: Table<PartnerBank>;
+  fundingLines: Table<FundingLine> & { byBank(bankId: Id): Promise<FundingLine[]> };
+  lineChecks: { put(c: LineCheck): Promise<LineCheck>; byLine(lineId: Id): Promise<LineCheck[]> };
+  bankUsers: Table<BankUser> & {
+    byBank(bankId: Id): Promise<BankUser[]>;
+    bySubject(subject: string): Promise<BankUser[]>;
+    invitedByPhone(phone: string): Promise<BankUser[]>;
   };
   confirmations: { put(c: InvoiceConfirmation): Promise<InvoiceConfirmation>; byRequest(requestId: Id): Promise<InvoiceConfirmation[]> };
   notices: Table<AssignmentNotice> & {
@@ -138,6 +146,14 @@ class MemNotices extends MemTable<AssignmentNotice> {
   async byCounterparty(id: Id) { return this.where((n) => n.counterpartyId === id).sort((a, b) => b.sentAt.localeCompare(a.sentAt)); }
   async byRequest(id: Id) { return this.where((n) => n.requestId === id); }
 }
+class MemLines extends MemTable<FundingLine> {
+  async byBank(bankId: Id) { return this.where((l) => l.bankId === bankId); }
+}
+class MemBankUsers extends MemTable<BankUser> {
+  async byBank(id: Id) { return this.where((u) => u.bankId === id); }
+  async bySubject(subject: string) { return this.where((u) => u.subject === subject && u.status !== 'removed'); }
+  async invitedByPhone(phone: string) { return this.where((u) => u.phone === phone && u.status === 'invited'); }
+}
 class MemApprovals extends MemTable<Approval> {
   async pending() { return this.where((a) => a.status === 'pending'); }
 }
@@ -163,6 +179,16 @@ export function createInMemoryStore(): Store {
     approvals: new MemApprovals(),
     payoutBatches: new MemTable<PayoutBatch>(),
     buyerUsers: new MemBuyerUsers(),
+    banks: new MemTable<PartnerBank>(),
+    fundingLines: new MemLines(),
+    bankUsers: new MemBankUsers(),
+    lineChecks: (() => {
+      const rows = new Map<string, LineCheck>();
+      return {
+        put: async (c: LineCheck) => { rows.set(`${c.lineId}:${c.checkedOn}`, structuredClone(c)); return c; },
+        byLine: async (id: Id) => [...rows.values()].filter((c) => c.lineId === id).sort((a, b) => b.checkedOn.localeCompare(a.checkedOn)).map((c) => structuredClone(c)),
+      };
+    })(),
     notices: new MemNotices(),
     confirmations: (() => {
       const rows = new Map<string, InvoiceConfirmation>();

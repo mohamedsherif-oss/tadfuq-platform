@@ -65,8 +65,9 @@ On startup the API logs the demo SME's id. Then:
    - records everything in the audit log
 5. Supplier payments:
    - `POST /smes/{smeId}/suppliers` verifies the supplier's bank account and screens the supplier.
-   - `POST /smes/{smeId}/supplier-payments` sets up the payment, either from the SME's own funds or financed by Tadfuq (`supplier_finance`).
-   - `POST /supplier-payments/{id}/approve` approves it. Payments of EGP 100k or more need two different approvers.
+   - `POST /smes/{smeId}/payment-mandate/start` and `/sign` let an owner or signatory sign a debit mandate with a daily limit.
+   - `POST /smes/{smeId}/supplier-payments` sets up a payment from the SME's own account (`own_funds`). Supplier finance is off until Release 3.
+   - `POST /supplier-payments/{id}/approve` approves it: never by the person who made it, and two approvers at EGP 100k or more. It goes to the bank on its date.
 
 **Signing in.** In production every call carries a Keycloak bearer token (realms in `infra/keycloak/realms`). In development (`AUTH_MODE=dev`) send headers instead:
 

@@ -1,0 +1,59 @@
+/**
+ * Roles and permissions. Keycloak holds the users and their roles; the API
+ * decides what each role may do. The same table drives the back-office
+ * screens (hide what a role can't do) and the server checks (refuse it).
+ */
+
+export const STAFF_ROLES = [
+  'admin', 'head_of_credit', 'credit', 'finance', 'operations', 'compliance', 'readonly', 'advisory',
+] as const;
+export type StaffRole = (typeof STAFF_ROLES)[number];
+
+/** Roles inside a customer company. The owner invites the other users. */
+export const CUSTOMER_ROLES = ['owner', 'signatory', 'finance_manager', 'viewer'] as const;
+export type CustomerRole = (typeof CUSTOMER_ROLES)[number];
+
+export type Role = StaffRole | CustomerRole;
+
+const ALL_STAFF: StaffRole[] = [...STAFF_ROLES];
+const FIN_STAFF: StaffRole[] = ['admin', 'head_of_credit', 'credit', 'finance', 'operations', 'compliance', 'readonly'];
+
+export const PERMISSIONS = {
+  // Companies and onboarding
+  'company.read': { staff: ALL_STAFF, customer: ['owner', 'signatory', 'finance_manager', 'viewer'] },
+  'company.onboard': { staff: ['admin', 'operations'], customer: ['owner'] },
+  'company.manage_users': { staff: ['admin', 'operations'], customer: ['owner'] },
+  'kyc.decide': { staff: ['admin', 'credit', 'head_of_credit'], customer: [] },
+  // Credit: an officer proposes, the head of credit approves (two people, always)
+  'credit.propose': { staff: ['admin', 'credit', 'head_of_credit'], customer: [] },
+  'credit.approve': { staff: ['admin', 'head_of_credit'], customer: [] },
+  'payout_account.propose': { staff: ['admin', 'credit', 'head_of_credit'], customer: [] },
+  'payout_account.approve': { staff: ['admin', 'head_of_credit'], customer: [] },
+  // Invoices and financing
+  'invoices.read': { staff: FIN_STAFF, customer: ['owner', 'signatory', 'finance_manager', 'viewer'] },
+  'invoices.sync': { staff: ['admin', 'operations'], customer: ['owner', 'signatory', 'finance_manager'] },
+  'financing.quote': { staff: ['admin', 'credit', 'head_of_credit'], customer: ['owner', 'signatory', 'finance_manager'] },
+  'financing.sign': { staff: [], customer: ['owner', 'signatory'] },
+  'financing.read': { staff: FIN_STAFF, customer: ['owner', 'signatory', 'finance_manager', 'viewer'] },
+  'repayment.record': { staff: ['admin', 'finance'], customer: [] },
+  // Supplier payments
+  'suppliers.manage': { staff: [], customer: ['owner', 'finance_manager'] },
+  'supplier_payments.create': { staff: [], customer: ['owner', 'signatory', 'finance_manager'] },
+  'supplier_payments.approve': { staff: [], customer: ['owner', 'signatory'] },
+  'cashflow.read': { staff: ['admin', 'credit', 'head_of_credit'], customer: ['owner', 'signatory', 'finance_manager', 'viewer'] },
+  // Control functions
+  'approvals.read': { staff: FIN_STAFF, customer: [] },
+  'audit.read': { staff: ['admin', 'compliance', 'readonly', 'finance', 'head_of_credit'], customer: [] },
+  'sign_ins.read_any': { staff: ['admin', 'compliance', 'operations'], customer: [] },
+  'settings.propose': { staff: ['admin'], customer: [] },
+  'settings.approve': { staff: ['admin'], customer: [] },
+  'staff.propose': { staff: ['admin'], customer: [] },
+  'staff.approve': { staff: ['admin'], customer: [] },
+} as const satisfies Record<string, { staff: readonly StaffRole[]; customer: readonly CustomerRole[] }>;
+
+export type Permission = keyof typeof PERMISSIONS;
+
+export function can(roles: readonly string[], permission: Permission, realm: 'staff' | 'customers'): boolean {
+  const allowed: readonly string[] = realm === 'staff' ? PERMISSIONS[permission].staff : PERMISSIONS[permission].customer;
+  return roles.some((r) => allowed.includes(r));
+}

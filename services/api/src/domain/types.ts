@@ -90,6 +90,7 @@ export interface FactoringRequest {
   registryFreezeRefs: string[];
   loanCoreRef?: string;
   disbursementRef?: string;
+  collectionRoute: CollectionRoute;
   createdAt: string;
 }
 
@@ -124,10 +125,54 @@ export interface SupplierPayment {
 }
 
 export interface AuditEntry {
+  id?: number;
   at: string;
   actor: string;
   action: string;
   entity: string;
   entityId: string;
   details: Record<string, unknown>;
+  prevHash?: string;                // hash chain (FRA Decision 140 digital record)
+  hash?: string;
+}
+
+/**
+ * Collection routes (decided 15 Dec 2026):
+ *  - buyer_direct: the buyer is registered on the Buyer Portal, confirms the invoice and pays Tadfuq.
+ *    Higher advance rate (+10 points, capped 95%), lower margin, grade D eligible.
+ *  - notified: buyer not registered, sent a notice of assignment, pays Tadfuq.
+ *  - undisclosed: the SME collects and repays Tadfuq; the buyer is told only on default.
+ */
+export type CollectionRoute = 'buyer_direct' | 'notified' | 'undisclosed';
+
+/** Generic maker-checker request: one person proposes, a different person decides. */
+export interface Approval {
+  id: Id;
+  kind: ApprovalKind;
+  entity: string;
+  entityId: string;
+  payload: Record<string, unknown>;
+  status: 'pending' | 'approved' | 'rejected' | 'cancelled';
+  makerId: string;
+  makerAt: string;
+  checkerId?: string;
+  checkerAt?: string;
+  reason?: string;
+}
+export type ApprovalKind =
+  | 'credit.approve' | 'credit.change_terms' | 'payout.approve' | 'payout_account.change'
+  | 'settings.change' | 'staff.change' | 'writeoff.approve' | 'report.approve' | 'aml.high_risk_decision';
+
+/** One sign-in or step-up attempt (FRA Decision 140 of 2023: time, device, network, location). */
+export interface SignInEvent {
+  id: number;
+  at: string;
+  subject: string;                  // Keycloak user id
+  realm: 'customers' | 'staff';
+  method: string;                   // password, passkey, sms_location, sms_selfie, email_location, totp
+  factors: string[];
+  outcome: 'success' | 'failure' | 'locked';
+  ip?: string;
+  userAgent?: string;
+  location?: { lat: number; lon: number; accuracyM?: number };
 }

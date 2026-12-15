@@ -33,12 +33,12 @@ export class FactoringService {
   ) {}
 
   /** Exposure on a buyer = advances outstanding on that buyer's invoices. */
-  buyerExposure(counterpartyId: string): number {
+  async buyerExposure(counterpartyId: string): Promise<number> {
     let total = 0;
-    for (const req of this.store.factoring.all().filter((r) => r.kind === 'factoring' && ACTIVE.includes(r.status))) {
+    for (const req of (await this.store.factoring.byStatus(ACTIVE)).filter((r) => r.kind === 'factoring')) {
       for (const aId of req.assessmentIds) {
-        const a = this.store.assessments.get(aId);
-        const inv = a && this.store.invoices.get(a.invoiceId);
+        const a = await this.store.assessments.get(aId);
+        const inv = a && await this.store.invoices.get(a.invoiceId);
         if (a && inv?.counterpartyId === counterpartyId) total += a.advancePiastres;
       }
     }
@@ -46,18 +46,18 @@ export class FactoringService {
   }
 
   async assess(sme: Sme, invoiceIds: string[], today: string, actor: string): Promise<CreditAssessment[]> {
-    const smeInvoices = this.store.invoices.bySme(sme.id);
+    const smeInvoices = await this.store.invoices.bySme(sme.id);
     const adjustments = smeInvoices.filter((i) => i.docType !== 'I');
     const out: CreditAssessment[] = [];
     for (const invoiceId of invoiceIds) {
       const invoice = smeInvoices.find((i) => i.id === invoiceId);
       if (!invoice) throw notFound(`Invoice ${invoiceId}`);
-      const buyer = this.store.counterparties.get(invoice.counterpartyId)!;
+      const buyer = (await this.store.counterparties.get(invoice.counterpartyId))!;
       const registry = await this.registry.check(invoice.etaUuid);
       const r = assessInvoice({
         invoice, adjustments, sme, smeInvoices, buyer,
-        buyerHistory: this.invoices.buyerHistory(buyer.id).filter((h) => h.dueDate < invoice.dueDate || h.paidAt),
-        buyerExposurePiastres: this.buyerExposure(buyer.id),
+        buyerHistory: (await this.invoices.buyerHistory(buyer.id)).filter((h) => h.dueDate < invoice.dueDate || h.paidAt),
+        buyerExposurePiastres: await this.buyerExposure(buyer.id),
         alreadyFinanced: registry.alreadyFinanced,
         today, policy: this.policy,
       });
@@ -70,8 +70,8 @@ export class FactoringService {
         discountPiastres: r.discountPiastres, feePiastres: r.feePiastres,
         tenorDays: r.tenorDays, inputs: r.inputs, createdAt: new Date().toISOString(),
       };
-      this.store.assessments.put(assessment);
-      this.store.audit.append({ actor, action: 'credit.assessed', entity: 'invoice', entityId: invoiceId, details: { eligible: r.eligible, grade: r.grade, reasons: r.reasons } });
+      await this.store.assessments.put(assessment);
+      await this.store.audit.append({ actor, action: 'credit.assessed', entity: 'invoice', entityId: invoiceId, details: { eligible: r.eligible, grade: r.grade, reasons: r.reasons } });
       out.push(assessment);
     }
     return out;
@@ -91,29 +91,29 @@ export class FactoringService {
       discountPiastres: sum(ok.map((a) => a.discountPiastres)),
       feePiastres: sum(ok.map((a) => a.feePiastres)),
       offerExpiresAt: new Date(Date.now() + this.policy.offerValidityHours * 3_600_000).toISOString(),
-      registryFreezeRefs: [], createdAt: new Date().toISOString(),
+      registryFreezeRefs: [], collectionRoute: 'undisclosed', createdAt: new Date().toISOString(),
     };
-    this.store.factoring.put(request);
-    this.store.audit.append({ actor, action: 'factoring.offered', entity: 'factoring_request', entityId: request.id, details: { advance: request.advancePiastres } });
+    await this.store.factoring.put(request);
+    await this.store.audit.append({ actor, action: 'factoring.offered', entity: 'factoring_request', entityId: request.id, details: { advance: request.advancePiastres } });
     return { request, assessments, declined };
   }
 
   async accept(requestId: string, today: string, actor: string): Promise<FactoringRequest> {
-    const req = this.get(requestId);
+    const req = await this.get(requestId);
     if (req.status !== 'offered') throw conflict(`Request is ${req.status}, not offered`);
     if (Date.parse(req.offerExpiresAt) < Date.now()) {
-      req.status = 'expired'; this.store.factoring.put(req);
+      req.status = 'expired'; await this.store.factoring.put(req);
       throw conflict('Offer has expired: request a new one');
     }
-    const sme = this.store.smes.get(req.smeId)!;
+    const sme = (await this.store.smes.get(req.smeId))!;
     if (!sme.payoutIban) throw unprocessable('SME has no payout account on file');
-    const invoices = req.invoiceIds.map((id) => this.store.invoices.get(id)!) as Invoice[];
+    const invoices = (await Promise.all(req.invoiceIds.map((id) => this.store.invoices.get(id)))) as Invoice[];
 
     // 1. Re-check and freeze every invoice on the FRA registry (mandatory before paying).
     for (const inv of invoices) {
       if ((await this.registry.check(inv.etaUuid)).alreadyFinanced) {
         await this.releaseAll(req);
-        req.status = 'cancelled'; this.store.factoring.put(req);
+        req.status = 'cancelled'; await this.store.factoring.put(req);
         throw conflict(`Invoice ${inv.internalId ?? inv.etaUuid} was financed elsewhere since the offer`);
       }
       const { freezeRef } = await this.registry.freeze(inv.etaUuid, req.id, inv.dueDate);
@@ -123,14 +123,14 @@ export class FactoringService {
     // 2. Book the contract in the loan-management core (system of record).
     const maturity = invoices.map((i) => i.dueDate).sort().at(-1)!;
     const { contractId } = await this.loanCore.book({
-      externalRef: req.id, smeId: sme.id, product: 'factoring',
+      externalRef: req.id, smeId: sme.id, smeName: sme.legalName, product: 'factoring',
       principalPiastres: req.advancePiastres, discountPiastres: req.discountPiastres, feePiastres: req.feePiastres,
       disbursementDate: today, maturityDate: maturity,
       collateral: invoices.map((i) => ({ etaInvoiceUuid: i.etaUuid, amountPiastres: i.totalPiastres })),
     });
     req.loanCoreRef = contractId;
     req.status = 'accepted';
-    this.store.factoring.put(req);
+    await this.store.factoring.put(req);
 
     // 3. Pay the SME from the bank line: advance minus discount and fee.
     const payout = req.advancePiastres - req.discountPiastres - req.feePiastres;
@@ -142,27 +142,27 @@ export class FactoringService {
     if (transfer.status !== 'accepted') throw conflict(`Payout rejected by bank: ${transfer.reason ?? 'unknown'}`);
     req.disbursementRef = transfer.providerRef;
     req.status = 'disbursed';
-    this.store.factoring.put(req);
-    this.store.audit.append({ actor, action: 'factoring.disbursed', entity: 'factoring_request', entityId: req.id, details: { payout, contractId, providerRef: transfer.providerRef } });
+    await this.store.factoring.put(req);
+    await this.store.audit.append({ actor, action: 'factoring.disbursed', entity: 'factoring_request', entityId: req.id, details: { payout, contractId, providerRef: transfer.providerRef } });
     return req;
   }
 
   /** When every financed invoice is paid by the buyer, close the request and release the freezes. */
   async settleIfPaid(requestId: string, actor: string): Promise<FactoringRequest> {
-    const req = this.get(requestId);
+    const req = await this.get(requestId);
     if (req.status !== 'disbursed') return req;
-    const allPaid = req.invoiceIds.every((id) => this.store.invoices.get(id)?.paidAt);
-    if (allPaid) {
+    const invoices = await Promise.all(req.invoiceIds.map((id) => this.store.invoices.get(id)));
+    if (invoices.every((i) => i?.paidAt)) {
       await this.releaseAll(req);
       req.status = 'settled';
-      this.store.factoring.put(req);
-      this.store.audit.append({ actor, action: 'factoring.settled', entity: 'factoring_request', entityId: req.id, details: {} });
+      await this.store.factoring.put(req);
+      await this.store.audit.append({ actor, action: 'factoring.settled', entity: 'factoring_request', entityId: req.id, details: {} });
     }
     return req;
   }
 
-  get(requestId: string): FactoringRequest {
-    const req = this.store.factoring.get(requestId);
+  async get(requestId: string): Promise<FactoringRequest> {
+    const req = await this.store.factoring.get(requestId);
     if (!req) throw notFound('Factoring request');
     return req;
   }

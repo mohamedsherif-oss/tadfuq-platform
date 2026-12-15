@@ -1,0 +1,60 @@
+import pg from 'pg';
+import { describe, expect, it } from 'vitest';
+import { DEV_ONLY_KEY, FieldCipher } from '../src/lib/secrets.js';
+import { PgStore } from '../src/repositories/pg-store.js';
+import { byInternalId, cust, freshPgUrl, setup } from './helpers.js';
+import { migrate } from '../src/db/migrate.js';
+
+// Database-level guarantees. Run with TEST_DATABASE_URL set (CI does).
+describe.skipIf(!process.env.TEST_DATABASE_URL)('PostgreSQL guarantees', () => {
+  it('refuses any change to the audit log, and four-eyes violations in approvals', async () => {
+    const url = await freshPgUrl();
+    const store = PgStore.connect(url, new FieldCipher(DEV_ONLY_KEY), 2);
+    await store.audit.append({ actor: 'a', action: 'x', entity: 'e', entityId: '1', details: { b: 2, a: 1 } });
+    const db = new pg.Client({ connectionString: url });
+    await db.connect();
+    await expect(db.query(`UPDATE audit_log SET actor = 'mallory'`)).rejects.toThrow(/append-only/);
+    await expect(db.query('DELETE FROM audit_log')).rejects.toThrow(/append-only/);
+    await expect(db.query(`INSERT INTO approvals (id, kind, entity, entity_id, status, maker_id, maker_at, checker_id)
+      VALUES (gen_random_uuid(), 'settings.change', 'settings', 'x', 'approved', 'same', now(), 'same')`)).rejects.toThrow(/four_eyes/);
+    expect((await store.audit.verify()).intact).toBe(true);
+    await db.end(); await store.close();
+  });
+
+  it('rolls back every write in a failed transaction', async () => {
+    const store = PgStore.connect(await freshPgUrl(), new FieldCipher(DEV_ONLY_KEY), 2);
+    await expect(store.transaction(async () => {
+      await store.counterparties.put({ id: store.newId(), taxRegistrationNo: '355555555', legalName: 'Temp', blocked: false, defaultPaymentTermsDays: 60 });
+      throw new Error('boom');
+    })).rejects.toThrow('boom');
+    expect(await store.counterparties.byTaxNo('355555555')).toBeUndefined();
+    await store.close();
+  });
+
+  it('keeps ETA credentials encrypted at rest and fills the loan tape', async () => {
+    const { app, deps, smeId } = await setup();
+    const db = new pg.Client({ connectionString: (deps.store as unknown as { pool: { options: { connectionString: string } } }).pool.options.connectionString });
+    await db.connect();
+    const raw = (await db.query('SELECT eta_credentials_enc FROM smes WHERE id = $1', [smeId])).rows[0].eta_credentials_enc as string;
+    expect(raw.startsWith('v1.')).toBe(true);
+    expect(raw).not.toContain('demo');
+    expect((await deps.store.smes.get(smeId))!.etaCredentials).toEqual({ clientId: 'demo', clientSecret: 'demo' });
+
+    const inv = await byInternalId(deps, smeId, 'INV-2026-101');
+    const { offer } = (await app.inject({ method: 'POST', url: `/smes/${smeId}/factoring/offers`, headers: cust(smeId), payload: { invoiceIds: [inv.id] } })).json();
+    await app.inject({ method: 'POST', url: `/factoring/${offer.id}/accept`, headers: cust(smeId) });
+    const tape = (await db.query('SELECT * FROM loan_tape')).rows;
+    expect(tape).toHaveLength(1);
+    expect(tape[0]).toMatchObject({ request_id: offer.id, grade: 'A', collection_route: 'undisclosed', advance_piastres: offer.advancePiastres, days_past_due: 0 });
+    await db.end();
+  });
+
+  it('refuses a migration edited after it ran', async () => {
+    const url = await freshPgUrl();
+    const db = new pg.Client({ connectionString: url });
+    await db.connect();
+    await db.query(`UPDATE schema_migrations SET checksum = 'tampered' WHERE name = '001_init.sql'`);
+    await db.end();
+    await expect(migrate(url)).rejects.toThrow(/changed after it ran/);
+  });
+});

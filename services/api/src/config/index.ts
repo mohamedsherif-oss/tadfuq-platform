@@ -1,3 +1,5 @@
+import { DEV_ONLY_KEY } from '../lib/secrets.js';
+
 // Central configuration. Credit policy values are placeholders for the
 // credit committee to set; they are deliberately kept in one place so that
 // every change is reviewable and versioned.
@@ -27,6 +29,13 @@ export interface PaymentPolicy {
 export interface AppConfig {
   env: 'development' | 'test' | 'production';
   port: number;
+  store: 'memory' | 'postgres';
+  databaseUrl?: string;
+  migrateOnStart: boolean;
+  /** base64 32-byte key for field encryption (ETA credentials). */
+  fieldKey: string;
+  redisUrl?: string;
+  auth: AuthConfig;
   eta: { mode: 'mock' | 'live'; identityBaseUrl: string; apiBaseUrl: string };
   forecastServiceUrl: string;
   credit: CreditPolicy;
@@ -51,11 +60,36 @@ export const defaultCreditPolicy: CreditPolicy = {
   offerValidityHours: 48,
 };
 
+export interface AuthConfig {
+  /**
+   * keycloak: bearer tokens from Keycloak, checked against its JWKS.
+   * dev: the x-actor / x-roles headers are trusted (development and tests only; refused in production).
+   */
+  mode: 'keycloak' | 'dev';
+  keycloakUrl: string;              // e.g. http://keycloak:8080
+  customerRealm: string;
+  staffRealm: string;
+  audience: string;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const mode = env.ETA_MODE === 'live' ? 'live' : 'mock';
-  return {
-    env: (env.NODE_ENV as AppConfig['env']) ?? 'development',
+  const appEnv = (env.NODE_ENV as AppConfig['env']) ?? 'development';
+  const cfg: AppConfig = {
+    env: appEnv,
     port: Number(env.PORT ?? 3000),
+    store: env.STORE === 'postgres' || (env.STORE === undefined && env.DATABASE_URL) ? 'postgres' : 'memory',
+    databaseUrl: env.DATABASE_URL,
+    migrateOnStart: env.MIGRATE_ON_START !== 'false',
+    fieldKey: env.FIELD_ENCRYPTION_KEY ?? DEV_ONLY_KEY,
+    redisUrl: env.REDIS_URL,
+    auth: {
+      mode: env.AUTH_MODE === 'keycloak' ? 'keycloak' : 'dev',
+      keycloakUrl: env.KEYCLOAK_URL ?? 'http://localhost:8080',
+      customerRealm: env.KEYCLOAK_CUSTOMER_REALM ?? 'tadfuq-customers',
+      staffRealm: env.KEYCLOAK_STAFF_REALM ?? 'tadfuq-staff',
+      audience: env.KEYCLOAK_AUDIENCE ?? 'tadfuq-api',
+    },
     eta: {
       mode,
       // Pre-production endpoints by default; switch to production only after ETA onboarding.
@@ -66,4 +100,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     credit: defaultCreditPolicy,
     payments: { dualApprovalThresholdPiastres: Number(env.DUAL_APPROVAL_EGP ?? 100_000) * EGP },
   };
+  if (appEnv === 'production') {
+    if (cfg.auth.mode !== 'keycloak') throw new Error('Production requires AUTH_MODE=keycloak');
+    if (cfg.fieldKey === DEV_ONLY_KEY) throw new Error('Production requires FIELD_ENCRYPTION_KEY');
+    if (cfg.store !== 'postgres') throw new Error('Production requires DATABASE_URL (PostgreSQL)');
+    if (!cfg.redisUrl) throw new Error('Production requires REDIS_URL');
+  }
+  return cfg;
 }

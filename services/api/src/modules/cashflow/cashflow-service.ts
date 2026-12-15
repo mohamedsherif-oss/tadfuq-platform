@@ -19,18 +19,21 @@ export interface CashflowInput {
 export class CashflowService {
   constructor(private readonly store: Store, private readonly client: ForecastClient) {}
 
-  buildRequest(sme: Sme, input: CashflowInput, today: string): ForecastRequest {
-    const all = this.store.invoices.bySme(sme.id).filter((i) => i.etaStatus === 'Valid');
+  async buildRequest(sme: Sme, input: CashflowInput, today: string): Promise<ForecastRequest> {
+    const all = (await this.store.invoices.bySme(sme.id)).filter((i) => i.etaStatus === 'Valid');
     const adjustments = all.filter((i) => i.docType !== 'I');
     const open = all.filter((i) => i.docType === 'I' && !i.paidAt);
-    const name = (id: string) => this.store.counterparties.get(id)?.taxRegistrationNo ?? id;
+    const cpIds = [...new Set(open.map((i) => i.counterpartyId))];
+    const cps = new Map((await Promise.all(cpIds.map((id) => this.store.counterparties.get(id))))
+      .filter((c) => c !== undefined).map((c) => [c.id, c.taxRegistrationNo]));
+    const name = (id: string) => cps.get(id) ?? id;
 
     const item = (i: (typeof open)[number]) => ({
       id: i.id, counterparty: name(i.counterpartyId), amount: toEgp(netAmount(i, adjustments)), due_date: i.dueDate,
     });
-    const history = this.store.invoices.all()
-      .filter((i) => i.direction === 'receivable' && i.docType === 'I' && i.etaStatus === 'Valid'
-        && open.some((o) => o.direction === 'receivable' && o.counterpartyId === i.counterpartyId))
+    const buyerIds = [...new Set(open.filter((o) => o.direction === 'receivable').map((o) => o.counterpartyId))];
+    const history = (await Promise.all(buyerIds.map((id) => this.store.invoices.byCounterparty(id)))).flat()
+      .filter((i) => i.direction === 'receivable' && i.docType === 'I' && i.etaStatus === 'Valid')
       .map((i) => ({ counterparty: name(i.counterpartyId), due_date: i.dueDate, paid_date: i.paidAt ?? null }));
 
     return {
@@ -46,6 +49,6 @@ export class CashflowService {
   }
 
   async forecast(sme: Sme, input: CashflowInput, today: string): Promise<ForecastResponse> {
-    return this.client.forecast(this.buildRequest(sme, input, today));
+    return this.client.forecast(await this.buildRequest(sme, input, today));
   }
 }

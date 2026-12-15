@@ -40,14 +40,14 @@ export class SupplierPaymentService {
 
   async addSupplier(sme: Sme, input: AddSupplierInput, actor: string): Promise<SmeSupplier> {
     if (!isValidEgyptianIban(input.iban)) throw unprocessable('Not a valid Egyptian IBAN');
-    let cp = this.store.counterparties.byTaxNo(input.taxRegistrationNo);
+    let cp = await this.store.counterparties.byTaxNo(input.taxRegistrationNo);
     if (!cp) {
-      cp = this.store.counterparties.put({
+      cp = await this.store.counterparties.put({
         id: this.store.newId(), taxRegistrationNo: input.taxRegistrationNo, legalName: input.legalName,
         blocked: false, defaultPaymentTermsDays: 60,
       });
     }
-    if (this.store.suppliers.bySme(sme.id).some((s) => s.counterpartyId === cp!.id)) throw conflict('Supplier already added');
+    if ((await this.store.suppliers.bySme(sme.id)).some((s) => s.counterpartyId === cp!.id)) throw conflict('Supplier already added');
 
     const iban = normalizeIban(input.iban);
     const [check, screen] = await Promise.all([
@@ -58,13 +58,13 @@ export class SupplierPaymentService {
       id: this.store.newId(), smeId: sme.id, counterpartyId: cp.id, iban, accountName: input.accountName,
       verification: check.verified ? 'verified' : 'failed', screening: screen, createdAt: new Date().toISOString(),
     };
-    this.store.suppliers.put(supplier);
-    this.store.audit.append({ actor, action: 'supplier.added', entity: 'supplier', entityId: supplier.id, details: { verification: supplier.verification, screening: screen } });
+    await this.store.suppliers.put(supplier);
+    await this.store.audit.append({ actor, action: 'supplier.added', entity: 'supplier', entityId: supplier.id, details: { verification: supplier.verification, screening: screen } });
     return supplier;
   }
 
   async createPayment(sme: Sme, input: CreatePaymentInput, today: string, actor: string): Promise<{ payment: SupplierPayment; financing?: FactoringRequest }> {
-    const supplier = this.store.suppliers.get(input.supplierId);
+    const supplier = await this.store.suppliers.get(input.supplierId);
     if (!supplier || supplier.smeId !== sme.id) throw notFound('Supplier');
     if (supplier.verification !== 'verified') throw unprocessable('Supplier bank account is not verified');
     if (supplier.screening !== 'clear') throw unprocessable('Supplier did not pass sanctions/AML screening: refer to compliance');
@@ -81,20 +81,20 @@ export class SupplierPaymentService {
       approvalsRequired: input.amountPiastres >= this.paymentPolicy.dualApprovalThresholdPiastres ? 2 : 1,
       approvals: [], financingRequestId: financing?.id, createdAt: new Date().toISOString(),
     };
-    this.store.supplierPayments.put(payment);
-    this.store.audit.append({ actor, action: 'supplier_payment.created', entity: 'supplier_payment', entityId: payment.id, details: { mode: input.mode, amount: input.amountPiastres } });
+    await this.store.supplierPayments.put(payment);
+    await this.store.audit.append({ actor, action: 'supplier_payment.created', entity: 'supplier_payment', entityId: payment.id, details: { mode: input.mode, amount: input.amountPiastres } });
     return { payment, financing };
   }
 
   private async financeSupplierPayment(sme: Sme, input: CreatePaymentInput, supplier: SmeSupplier, today: string, actor: string) {
     if (!input.etaInvoiceUuid) throw unprocessable('Supplier finance needs the supplier’s ETA invoice');
     if (!input.repaymentDate) throw unprocessable('Supplier finance needs a repayment date');
-    const payable = this.store.invoices.byEtaUuid(input.etaInvoiceUuid);
+    const payable = await this.store.invoices.byEtaUuid(input.etaInvoiceUuid);
     if (!payable || payable.smeId !== sme.id) throw notFound('Supplier invoice');
     if (payable.counterpartyId !== supplier.counterpartyId) throw unprocessable('Invoice was not issued by this supplier');
 
-    const smeInvoices = this.store.invoices.bySme(sme.id);
-    const exposure = this.store.factoring.bySme(sme.id)
+    const smeInvoices = await this.store.invoices.bySme(sme.id);
+    const exposure = (await this.store.factoring.bySme(sme.id))
       .filter((r) => r.kind === 'supplier_finance' && ['accepted', 'disbursed'].includes(r.status))
       .reduce((a, r) => a + r.advancePiastres, 0);
     const r = assessSupplierFinance({
@@ -112,34 +112,34 @@ export class SupplierPaymentService {
       invoiceIds: [payable.id], assessmentIds: [],
       advancePiastres: input.amountPiastres, discountPiastres: r.discountPiastres, feePiastres: r.feePiastres,
       offerExpiresAt: new Date(Date.now() + this.creditPolicy.offerValidityHours * 3_600_000).toISOString(),
-      registryFreezeRefs: [], createdAt: new Date().toISOString(),
+      registryFreezeRefs: [], collectionRoute: 'undisclosed', createdAt: new Date().toISOString(),
     };
     const { freezeRef } = await this.registry.freeze(payable.etaUuid, req.id, input.repaymentDate);
     req.registryFreezeRefs.push(freezeRef);
     const { contractId } = await this.loanCore.book({
-      externalRef: req.id, smeId: sme.id, product: 'supplier_finance',
+      externalRef: req.id, smeId: sme.id, smeName: sme.legalName, product: 'supplier_finance',
       principalPiastres: input.amountPiastres, discountPiastres: r.discountPiastres, feePiastres: r.feePiastres,
       disbursementDate: input.scheduledFor, maturityDate: input.repaymentDate,
       collateral: [{ etaInvoiceUuid: payable.etaUuid, amountPiastres: payable.totalPiastres }],
     });
     req.loanCoreRef = contractId;
-    this.store.factoring.put(req);
-    this.store.audit.append({ actor, action: 'supplier_finance.approved', entity: 'factoring_request', entityId: req.id, details: { grade: r.grade, smeScore: r.smeScore } });
+    await this.store.factoring.put(req);
+    await this.store.audit.append({ actor, action: 'supplier_finance.approved', entity: 'factoring_request', entityId: req.id, details: { grade: r.grade, smeScore: r.smeScore } });
     return req;
   }
 
   /** Records an approval; once enough approvers have signed, the transfer is submitted. */
   async approve(paymentId: string, approverId: string, actor: string): Promise<SupplierPayment> {
-    const p = this.store.supplierPayments.get(paymentId);
+    const p = await this.store.supplierPayments.get(paymentId);
     if (!p) throw notFound('Supplier payment');
     if (p.status !== 'pending_approval') throw conflict(`Payment is ${p.status}`);
     if (p.approvals.some((a) => a.approverId === approverId)) throw conflict('This approver has already approved');
     p.approvals.push({ approverId, at: new Date().toISOString() });
-    this.store.audit.append({ actor, action: 'supplier_payment.approved', entity: 'supplier_payment', entityId: p.id, details: { approverId } });
+    await this.store.audit.append({ actor, action: 'supplier_payment.approved', entity: 'supplier_payment', entityId: p.id, details: { approverId } });
 
     if (p.approvals.length >= p.approvalsRequired) {
       p.status = 'approved';
-      const supplier = this.store.suppliers.get(p.supplierId)!;
+      const supplier = (await this.store.suppliers.get(p.supplierId))!;
       const result = await this.payments.submitTransfer({
         reference: `SUP-${p.id}`,
         debit: p.mode === 'own_funds' ? { kind: 'sme_account', smeId: p.smeId } : { kind: 'tadfuq_credit_line', lineId: this.creditLineId },
@@ -149,13 +149,13 @@ export class SupplierPaymentService {
       p.status = result.status === 'accepted' ? 'submitted' : 'failed';
       p.providerRef = result.providerRef;
       if (p.financingRequestId && result.status === 'accepted') {
-        const fin = this.store.factoring.get(p.financingRequestId)!;
+        const fin = (await this.store.factoring.get(p.financingRequestId))!;
         fin.status = 'disbursed'; fin.disbursementRef = result.providerRef;
-        this.store.factoring.put(fin);
+        await this.store.factoring.put(fin);
       }
-      this.store.audit.append({ actor, action: 'supplier_payment.submitted', entity: 'supplier_payment', entityId: p.id, details: { status: p.status, providerRef: p.providerRef } });
+      await this.store.audit.append({ actor, action: 'supplier_payment.submitted', entity: 'supplier_payment', entityId: p.id, details: { status: p.status, providerRef: p.providerRef } });
     }
-    this.store.supplierPayments.put(p);
+    await this.store.supplierPayments.put(p);
     return p;
   }
 }

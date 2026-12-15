@@ -37,13 +37,14 @@ npm run dev           # loads a fictional demo SME, "Nile Snacks Co.", with a ye
 **Option 2: Docker.**
 
 ```bash
-docker compose up --build    # API on :3000, forecast on :8000, PostgreSQL on :5432
+docker compose up --build    # API :3000, worker, forecast :8000, PostgreSQL :5432, Redis :6379, Keycloak :8080, Fineract :8443
 ```
 
 **Running the tests.**
 
 ```bash
-cd services/api && npm test          # 18 tests: helpers, credit engine, full API flows
+cd services/api && npm test          # 38 tests, in-memory (4 PostgreSQL-only ones skip)
+cd services/api && npm run test:pg   # the same tests on PostgreSQL + Redis
 cd services/forecast && pytest       # 5 tests: delay learning, gap detection, API
 ```
 
@@ -67,7 +68,14 @@ On startup the API logs the demo SME's id. Then:
    - `POST /smes/{smeId}/supplier-payments` sets up the payment, either from the SME's own funds or financed by Tadfuq (`supplier_finance`).
    - `POST /supplier-payments/{id}/approve` approves it. Payments of EGP 100k or more need two different approvers.
 
-Send an `x-actor` header on every call; it becomes the actor in the audit log, which you can read at `GET /audit`.
+**Signing in.** In production every call carries a Keycloak bearer token (realms in `infra/keycloak/realms`). In development (`AUTH_MODE=dev`) send headers instead:
+
+- `x-actor`: who you are; it becomes the actor in the audit log (`GET /audit`, `GET /audit/verify`)
+- `x-realm`: `staff` (default) or `customers`
+- `x-roles`: e.g. `admin`, `credit`, `head_of_credit`, `finance` for staff; `owner`, `signatory`, `finance_manager`, `viewer` for customers
+- `x-companies`: the SME ids a customer user belongs to
+
+Money-moving calls (`/factoring/:id/accept`, supplier payments) need an `Idempotency-Key` header; a retry with the same key returns the first answer instead of paying twice.
 
 ## API reference
 
@@ -78,6 +86,13 @@ Send an `x-actor` header on every call; it becomes the actor in the audit log, w
 | POST | `/smes/:id/invoices/sync` | Pull e-invoices from the ETA for a date range |
 | GET | `/smes/:id/invoices` | List invoices (`?direction=receivable|payable`) |
 | POST | `/invoices/:id/paid` | Record a payment; settles any factoring deal on that invoice |
+| GET | `/me` | Who am I, my roles and permissions |
+| POST | `/auth/step-up/start`, `/auth/step-up/verify` | Customer second sign-in step: SMS code + location or selfie (FRA Decision 140) |
+| GET | `/me/sign-ins` | My recent sign-ins (time, method, factors, network, location) |
+| POST | `/smes/:id/payout-account` | Staff propose a new payout account (needs a second person) |
+| GET | `/approvals` | Requests waiting for a second person |
+| POST | `/approvals/:id/decide` | Approve or reject (never your own) |
+| GET | `/audit/verify` | Check the audit log's hash chain |
 | POST | `/smes/:id/factoring/quote` | Assess invoices without making an offer |
 | POST | `/smes/:id/factoring/offers` | Make a factoring offer |
 | POST | `/factoring/:id/accept` | Accept: registry freeze → loan core → payout |

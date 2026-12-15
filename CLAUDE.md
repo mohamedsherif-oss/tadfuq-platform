@@ -8,34 +8,46 @@ Founders: Bassel Rahmy (CEO), Waleid Gamal Eldien (Chairman), Mohamed Sherif Abd
 
 ```
 services/api/       TypeScript, Node 22, Fastify 5, Zod. Domain logic and HTTP API
-  src/adapters/     ETA, FRA registry, loan core, payments, forecast. Each has an interface + a mock
-  src/modules/      smes, invoices, credit (scoring), factoring, payments, cashflow
-  src/repositories/ Store interface; in-memory implementation today (PostgreSQL next)
-  test/             vitest: unit + full API flows
+  src/adapters/     ETA, FRA registry, loan core (Fineract + mock), payments, forecast, SMS (Cequens), eKYC face match
+  src/auth/         Keycloak token checks, roles → permissions, FRA 140 second step (SMS + location / selfie)
+  src/infra/        Redis key-value: idempotency keys, locks, rate limits
+  src/modules/      smes, invoices, credit (scoring), factoring, payments, cashflow, approvals (maker-checker)
+  src/repositories/ Store interface (async): PostgreSQL (pg-store.ts) and in-memory (tests)
+  src/jobs/         background jobs; src/worker.ts runs them on BullMQ
+  src/db/migrate.ts applies db/migrations in order, refuses edited migrations
+  test/             vitest: unit, API flows, platform (auth, idempotency, Fineract), PostgreSQL guarantees
 services/forecast/  Python, FastAPI, NumPy. Monte Carlo cash-flow forecast (model "mc-delay-v0.1")
-db/migrations/      PostgreSQL schema (001_init.sql, 10 tables)
+db/migrations/      PostgreSQL schema (001_init, 002_foundation). Never edit one that has run: add a new file
+infra/keycloak/     the two realms (tadfuq-customers, tadfuq-staff), imported on start
+infra/fineract/     one-time product and charge set-up
 docs/               CONTEXT.md (background and decisions)
 ```
 
 ## Commands
 
 ```bash
-cd services/api && npm install && npm run dev      # seeds demo SME "Nile Snacks Co."
-cd services/api && npm test && npm run typecheck   # 18 tests
+cd services/api && npm install && npm run dev      # seeds demo SME "Nile Snacks Co."; in-memory unless DATABASE_URL is set
+cd services/api && npm test && npm run typecheck   # 38 tests, in-memory (4 PostgreSQL-only ones skip)
+cd services/api && npm run test:pg                 # same tests on PostgreSQL + Redis (local servers)
+cd services/api && npm run migrate                 # apply migrations to DATABASE_URL
+cd services/api && npm run worker                  # background jobs (needs REDIS_URL)
 cd services/forecast && pip install -r requirements-dev.txt && pytest   # 5 tests
 uvicorn app.main:app --port 8000                   # from services/forecast
-docker compose up --build                          # API :3000, forecast :8000, Postgres :5432
+docker compose up --build                          # API :3000, worker, forecast :8000, Postgres, Redis, Keycloak :8080, Fineract :8443
 ```
 
-Run the tests and the typecheck before every commit. Both must pass.
+Run the tests (in-memory and `test:pg`) and the typecheck before every commit. All must pass.
 
 ## Rules that must not be broken
 
 - **Money is integer piastres** (`src/lib/money.ts`). Never floats for amounts. Rates may be decimals.
 - **Every outside system sits behind an adapter with a mock.** ETA, FRA registry, loan core, banks/PSPs, iScore, e-KYC. New integrations follow the same pattern so the platform runs and tests without contracts.
-- **Tadfuq never holds client money.** Payouts and supplier payments are instructions to a partner bank. No wallet balances.
-- **Append-only audit log.** Every state change and decision writes an audit entry with the actor (`x-actor` header today; real identity later). Never update or delete audit rows.
-- **Maker-checker** on money movement: payouts, supplier payments ≥ EGP 100k, manual payment matching, limit and policy changes.
+- **Money moves only through Tadfuq's own bank accounts, by bank instruction.** Decision of 15 Dec 2026: advances are paid from and repayments collected into Tadfuq's accounts (licensing to be confirmed by counsel). "Own funds" supplier payments are still debited from the SME's own account. No wallet balances, ever.
+- **Idempotency keys on every money-moving call** (`config: { idempotent: true }`), plus a Redis lock per record. A retry must never pay twice.
+- **Append-only, hash-chained audit log.** Every state change and decision writes an audit entry with the actor (the Keycloak subject). The database refuses UPDATE/DELETE; `GET /audit/verify` checks the chain.
+- **Maker-checker** (`ApprovalService`, `approvals` table) on: every credit approval (officer proposes, head of credit approves), terms changes, payout-account changes, payouts, write-offs, all settings changes, staff and role changes, FRA reports, high-risk AML decisions; customers' supplier payments ≥ EGP 100k need two approvers. The maker can never be the checker (API and database both refuse).
+- **Authentication:** Keycloak, two realms. Customers: password + a second step (passkey/"this phone" in Keycloak, or the API's SMS code + location or selfie). Staff: password + authenticator app, enforced by the realm. `AUTH_MODE=dev` header auth exists for development and tests only and is refused in production. Permissions live in `src/auth/permissions.ts`; check them on every route with `authorize()`.
+- **Secrets at rest are encrypted** (ETA credentials: AES-256-GCM, `FIELD_ENCRYPTION_KEY`). Never log OTPs, passwords or full IBANs.
 - **FRA registry before payout.** An invoice must be checked and frozen on the FRA/e-finance factoring registry before any payout, and released at settlement (FRA Decision 51 of 2026).
 - **Explainable credit.** Every assessment stores its score breakdown, grade, reasons and the credit-policy version used.
 - **Data stays in Egypt** (FRA Decree 139). No SaaS or service that stores customer data outside Egypt. Production target: Huawei Cloud Cairo.
@@ -44,10 +56,12 @@ Run the tests and the typecheck before every commit. Both must pass.
 
 ## Credit policy defaults (src/config/index.ts)
 
-Combined score = 65% buyer + 35% seller → grades A / B / C / D.
+Combined score = 65% buyer + 35% seller → grades A / B / C / D. The SME's limit = 25% of 12-month ETA turnover; the grade sets advance rate and price.
 Advance rate 90% / 85% / 75% (D declined). Price = cost of funds 24% + risk margin 4% / 6% / 9% a year.
-Discount = advance × annual rate × days / 365. Fee = max(EGP 250, 0.5% of advance).
-Buyer limits EGP 5m / 2m / 0.5m. These are planning assumptions; the head of credit will own them.
+Discount = advance × annual rate × days / 365. Fee = max(EGP 250, 0.5% of advance). Term: any day from 15 to 120.
+Buyer limits EGP 5m / 2m / 0.5m. Buyer assessed with I-Score + ETA data; seller with ETA, I-Score and bank statements. Late interest 3% a month (subject to counsel).
+Collection routes (`CollectionRoute`): `buyer_direct` (buyer registered on the Buyer Portal, pays Tadfuq: advance +10 points capped at 95%, lower margin, D eligible), `notified` (notice of assignment, buyer pays Tadfuq), `undisclosed` (SME collects and repays). The SME picks notified or undisclosed when the buyer isn't registered. With recourse. Credit insurance on receivables.
+These are planning assumptions; the head of credit will own them.
 
 ## Build-vs-buy decisions already made
 
@@ -56,15 +70,31 @@ Buyer limits EGP 5m / 2m / 0.5m. These are planning assumptions; the head of cre
 | Origination (onboarding, ETA data, credit engine, offers, factoring workflow) | Build (this repo) |
 | AI cash-flow forecast | Build (services/forecast) |
 | Supplier payments orchestration | Build, on partner bank/PSP APIs |
-| Loan management core (contracts, accruals, reserves, provisions) | Buy. Shortlist: Intellect eMACH.ai, Fundbot, Lendscape or Comarch, TurnKey Lender. Must run in Egypt. Loan management only, booked via API from our origination |
+| Factoring engine (offers, routes, payouts, repayments, collections, dilution, default, write-off) | Build (this repo), on top of the loan core |
+| Loan management core (contracts, schedules, balances, loan accounting) | Apache Fineract, self-hosted in Egypt (decided 15 Dec 2026). One Fineract loan per advance; discount and fee as disbursement charges. `FineractLoanCore` adapter |
 | Company general ledger | Odoo Enterprise, self-hosted in Egypt; loan core posts daily summarised journals; daily sub-ledger ↔ GL reconciliation; Tadfuq's own fee invoices via Odoo's ETA module |
-| Identity and access | Open source, self-hosted (e.g. Keycloak) |
+| Identity and access | Keycloak, self-hosted (realms in infra/keycloak) |
+| Cache, locks, jobs | Redis + BullMQ |
 | Reporting | Read replica + open-source BI (e.g. Metabase) |
 | SME accounting product (phase 2) | Undecided: ERPNext multi-tenant or a local partner |
 
 ## Where things stand and what's next
 
-Done: starter codebase (this repo), clickable demo, demo video, design docs (links in `docs/CONTEXT.md`).
+Done: starter codebase, clickable demo, demo video, design docs (links in `docs/CONTEXT.md`).
+Done 15 Dec 2026 (branch build/r0-foundation), build steps 0–3: PostgreSQL store and migrations, Redis (idempotency, locks, rate limits, BullMQ worker), Keycloak realms and token checks, roles and permissions, FRA 140 second step, maker-checker, hash-chained audit, Fineract adapter, CI.
+
+Build plan (one step at a time, tests and a commit at the end of each):
+4. Onboarding: ETA link, documents, all shareholders (must total 100%), eKYC adapter, payout-account test transfer, customers invite their own users.
+5. Credit engine v2: turnover limit + grade, I-Score and bank statements, two-person approval, annual review.
+6. Factoring core: both collection routes, 15–120-day terms, agreement + e-signature, payouts and batches (two people), repayments and bank matching, late interest, dilution, default, write-off, recoveries, credit insurance.
+7. Buyer Portal (route 1) and notices of assignment.
+8. Funding lines, concentration limits, Partner Bank Portal.
+9. Supplier payments and the cash-flow forecast in the portal.
+10. Accounting: Odoo adapter. 11. Compliance: AML/CFT, complaints, FRA reports, data protection (Law 151, Decrees 139/141). 12. Front ends (EN/AR). 13. Deployment on Huawei Cloud Cairo.
+
+Still open in steps 0–3: a Keycloak browser flow that sets amr for passkeys (until then customers use the API second step); Fineract set-up script not yet run against a live Fineract.
+
+Earlier plan, kept for reference:
 
 Next, in order:
 1. **Investor demo (mid-December 2026):** a web front end for the SME Portal running on this API (cash flow, invoices, financing, pay suppliers), plus an Ops Console view where an analyst approves the request. Host cheaply (Hetzner or similar) with seeded demo data. If ETA pre-production credentials for Premium Food Industries arrive, sync real invoices with buyer names masked.

@@ -16,21 +16,27 @@ export async function seedDemo(deps: Deps): Promise<{ smeId: string }> {
   const { docs, payments } = demoData(today);
   deps.eta.setDocuments(docs);
 
+  const existing = await deps.store.smes.byTaxNo(DEMO.sme.taxRegistrationNo);
+  if (existing) return { smeId: existing.id };   // already seeded (PostgreSQL keeps data between runs)
+
   const smeId = deps.store.newId();
-  const sme = deps.store.smes.put({
+  const sme = await deps.store.smes.put({
     id: smeId, ...DEMO.sme, etaOnboardedOn: addDays(today, -900), iscoreScore: 650, kycStatus: 'verified',
     payoutIban: makeEgyptianIban('0019000500000000263180002'),
     etaCredentials: { clientId: 'demo', clientSecret: 'demo' }, createdAt: new Date().toISOString(),
   });
   for (const b of Object.values(DEMO.buyers)) {
-    deps.store.counterparties.put({ id: deps.store.newId(), ...b, blocked: false, defaultPaymentTermsDays: 60 });
+    if (!(await deps.store.counterparties.byTaxNo(b.taxRegistrationNo))) {
+      await deps.store.counterparties.put({ id: deps.store.newId(), ...b, blocked: false, defaultPaymentTermsDays: 60 });
+    }
   }
 
   const invoices = new InvoiceService(deps.store, deps.eta);
   await invoices.syncFromEta(sme, { from: addDays(today, -400), to: today }, 'seed');
+  const all = await deps.store.invoices.bySme(smeId);
   for (const p of payments) {
-    const inv = deps.store.invoices.bySme(smeId).find((i) => i.internalId === p.internalId);
-    if (inv) invoices.markPaid(inv.id, p.paidAt, 'seed');
+    const inv = all.find((i) => i.internalId === p.internalId);
+    if (inv) await invoices.markPaid(inv.id, p.paidAt, 'seed');
   }
   return { smeId };
 }

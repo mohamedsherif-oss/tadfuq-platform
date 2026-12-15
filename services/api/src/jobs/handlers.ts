@@ -1,0 +1,46 @@
+import type { Deps } from '../app.js';
+import { addDays } from '../lib/dates.js';
+import { InvoiceService } from '../modules/invoices/invoice-service.js';
+
+/**
+ * Background work. Plain functions so they are tested without Redis; the
+ * worker (src/worker.ts) runs them from BullMQ queues on a schedule.
+ */
+
+/** Marks offers past their expiry as expired. */
+export async function expireOffers(deps: Deps): Promise<{ expired: number }> {
+  const now = Date.now();
+  let expired = 0;
+  for (const r of await deps.store.factoring.byStatus(['offered'])) {
+    if (Date.parse(r.offerExpiresAt) < now) {
+      await deps.store.transaction(async () => {
+        r.status = 'expired';
+        await deps.store.factoring.put(r);
+        await deps.store.audit.append({ actor: 'system:jobs', action: 'factoring.expired', entity: 'factoring_request', entityId: r.id, details: {} });
+      });
+      expired++;
+    }
+  }
+  return { expired };
+}
+
+/** Pulls the last N days of e-invoices for every verified SME connected to the ETA. */
+export async function syncAllEta(deps: Deps, days = 30): Promise<{ smes: number; failed: { smeId: string; error: string }[] }> {
+  const invoices = new InvoiceService(deps.store, deps.eta);
+  const to = deps.today();
+  const failed: { smeId: string; error: string }[] = [];
+  let count = 0;
+  for (const sme of await deps.store.smes.all()) {
+    if (sme.kycStatus !== 'verified' || !sme.etaCredentials) continue;
+    count++;
+    try { await invoices.syncFromEta(sme, { from: addDays(to, -days), to }, 'system:jobs'); }
+    catch (e) { failed.push({ smeId: sme.id, error: (e as Error).message }); }
+  }
+  return { smes: count, failed };
+}
+
+export const JOBS = {
+  'offers.expire': { every: '*/15 * * * *', run: (d: Deps) => expireOffers(d) },
+  'eta.sync-all': { every: '30 1 * * *', run: (d: Deps) => syncAllEta(d) },   // 01:30 Cairo, after the ETA's daily cut
+} as const;
+export type JobName = keyof typeof JOBS;

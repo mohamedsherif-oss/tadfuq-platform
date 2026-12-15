@@ -1,74 +1,130 @@
 import { randomUUID } from 'node:crypto';
 import type {
-  AuditEntry, Counterparty, CreditAssessment, FactoringRequest, Id, Invoice, Sme,
+  Approval, AuditEntry, Counterparty, CreditAssessment, FactoringRequest, Id, Invoice, SignInEvent, Sme,
   SmeSupplier, SupplierPayment,
 } from '../domain/types.js';
 
 /**
- * Persistence boundary. The services depend only on this interface, so the
- * in-memory version below (dev and tests) can be swapped for a PostgreSQL
- * implementation of db/migrations/001_init.sql without touching business logic.
+ * Persistence boundary. Services depend only on this interface. Two
+ * implementations: in-memory (tests, quick demos) and PostgreSQL
+ * (pg-store.ts, the real one). Every method is async so both behave the same.
  */
 export interface Store {
   newId(): Id;
-  smes: Table<Sme>;
-  counterparties: Table<Counterparty> & { byTaxNo(taxNo: string): Counterparty | undefined };
+  /** Runs fn atomically. In PostgreSQL this is one database transaction. */
+  transaction<T>(fn: () => Promise<T>): Promise<T>;
+  smes: Table<Sme> & { byTaxNo(taxNo: string): Promise<Sme | undefined> };
+  counterparties: Table<Counterparty> & { byTaxNo(taxNo: string): Promise<Counterparty | undefined> };
   invoices: Table<Invoice> & {
-    byEtaUuid(uuid: string): Invoice | undefined;
-    bySme(smeId: Id, direction?: Invoice['direction']): Invoice[];
+    byEtaUuid(uuid: string): Promise<Invoice | undefined>;
+    bySme(smeId: Id, direction?: Invoice['direction']): Promise<Invoice[]>;
+    byCounterparty(counterpartyId: Id): Promise<Invoice[]>;
   };
   assessments: Table<CreditAssessment>;
-  factoring: Table<FactoringRequest> & { bySme(smeId: Id): FactoringRequest[] };
-  suppliers: Table<SmeSupplier> & { bySme(smeId: Id): SmeSupplier[] };
-  supplierPayments: Table<SupplierPayment> & { bySme(smeId: Id): SupplierPayment[] };
-  audit: { append(entry: Omit<AuditEntry, 'at'>): void; all(): AuditEntry[] };
+  factoring: Table<FactoringRequest> & {
+    bySme(smeId: Id): Promise<FactoringRequest[]>;
+    byStatus(statuses: FactoringRequest['status'][]): Promise<FactoringRequest[]>;
+    byInvoice(invoiceId: Id): Promise<FactoringRequest[]>;
+  };
+  suppliers: Table<SmeSupplier> & { bySme(smeId: Id): Promise<SmeSupplier[]> };
+  supplierPayments: Table<SupplierPayment> & { bySme(smeId: Id): Promise<SupplierPayment[]> };
+  approvals: Table<Approval> & { pending(): Promise<Approval[]> };
+  signIns: { append(e: Omit<SignInEvent, 'id' | 'at'>): Promise<void>; bySubject(subject: string, limit?: number): Promise<SignInEvent[]> };
+  audit: {
+    append(entry: Omit<AuditEntry, 'at' | 'hash' | 'prevHash'>): Promise<void>;
+    all(limit?: number): Promise<AuditEntry[]>;
+    /** Recomputes the hash chain. Returns the first broken entry, if any. */
+    verify(): Promise<{ intact: boolean; checked: number; firstBrokenId?: number }>;
+  };
+  close(): Promise<void>;
 }
 
 export interface Table<T extends { id: Id }> {
-  get(id: Id): T | undefined;
-  put(row: T): T;
-  all(): T[];
+  get(id: Id): Promise<T | undefined>;
+  put(row: T): Promise<T>;
+  all(): Promise<T[]>;
 }
 
 class MemTable<T extends { id: Id }> implements Table<T> {
   protected rows = new Map<Id, T>();
-  get(id: Id) { const r = this.rows.get(id); return r ? structuredClone(r) : undefined; }
-  put(row: T) { this.rows.set(row.id, structuredClone(row)); return row; }
-  all() { return [...this.rows.values()].map((r) => structuredClone(r)); }
+  async get(id: Id) { const r = this.rows.get(id); return r ? structuredClone(r) : undefined; }
+  async put(row: T) { this.rows.set(row.id, structuredClone(row)); return row; }
+  async all() { return [...this.rows.values()].map((r) => structuredClone(r)); }
+  protected where(pred: (r: T) => boolean) { return [...this.rows.values()].filter(pred).map((r) => structuredClone(r)); }
+}
+
+class MemInvoices extends MemTable<Invoice> {
+  async byEtaUuid(uuid: string) { return this.where((i) => i.etaUuid === uuid)[0]; }
+  async bySme(smeId: Id, direction?: Invoice['direction']) {
+    return this.where((i) => i.smeId === smeId && (!direction || i.direction === direction));
+  }
+  async byCounterparty(counterpartyId: Id) { return this.where((i) => i.counterpartyId === counterpartyId); }
+}
+class MemFactoring extends MemTable<FactoringRequest> {
+  async bySme(smeId: Id) { return this.where((r) => r.smeId === smeId); }
+  async byStatus(s: FactoringRequest['status'][]) { return this.where((r) => s.includes(r.status)); }
+  async byInvoice(invoiceId: Id) { return this.where((r) => r.invoiceIds.includes(invoiceId)); }
+}
+class MemBySme<T extends { id: Id; smeId: Id }> extends MemTable<T> {
+  async bySme(smeId: Id) { return this.where((r) => r.smeId === smeId); }
+}
+class MemByTaxNo<T extends { id: Id; taxRegistrationNo: string }> extends MemTable<T> {
+  async byTaxNo(taxNo: string) { return this.where((r) => r.taxRegistrationNo === taxNo)[0]; }
+}
+class MemApprovals extends MemTable<Approval> {
+  async pending() { return this.where((a) => a.status === 'pending'); }
 }
 
 export function createInMemoryStore(): Store {
-  const counterparties = Object.assign(new MemTable<Counterparty>(), {
-    byTaxNo(this: MemTable<Counterparty>, taxNo: string) {
-      return this.all().find((c) => c.taxRegistrationNo === taxNo);
-    },
-  });
-  const invoices = Object.assign(new MemTable<Invoice>(), {
-    byEtaUuid(this: MemTable<Invoice>, uuid: string) {
-      return this.all().find((i) => i.etaUuid === uuid);
-    },
-    bySme(this: MemTable<Invoice>, smeId: Id, direction?: Invoice['direction']) {
-      return this.all().filter((i) => i.smeId === smeId && (!direction || i.direction === direction));
-    },
-  });
-  const bySme = <T extends { id: Id; smeId: Id }>() =>
-    Object.assign(new MemTable<T>(), {
-      bySme(this: MemTable<T>, smeId: Id) { return this.all().filter((r) => r.smeId === smeId); },
-    });
   const auditLog: AuditEntry[] = [];
-
+  const signIns: SignInEvent[] = [];
   return {
     newId: () => randomUUID(),
-    smes: new MemTable<Sme>(),
-    counterparties,
-    invoices,
+    transaction: (fn) => fn(),
+    smes: new MemByTaxNo<Sme>(),
+    counterparties: new MemByTaxNo<Counterparty>(),
+    invoices: new MemInvoices(),
     assessments: new MemTable<CreditAssessment>(),
-    factoring: bySme<FactoringRequest>(),
-    suppliers: bySme<SmeSupplier>(),
-    supplierPayments: bySme<SupplierPayment>(),
-    audit: {
-      append: (e) => { auditLog.push({ ...e, at: new Date().toISOString() }); },
-      all: () => [...auditLog],
+    factoring: new MemFactoring(),
+    suppliers: new MemBySme<SmeSupplier>(),
+    supplierPayments: new MemBySme<SupplierPayment>(),
+    approvals: new MemApprovals(),
+    signIns: {
+      append: async (e) => { signIns.push({ ...e, id: signIns.length + 1, at: new Date().toISOString() }); },
+      bySubject: async (subject, limit = 50) => signIns.filter((s) => s.subject === subject).slice(-limit).reverse(),
     },
+    audit: {
+      append: async (e) => {
+        const prevHash = auditLog.at(-1)?.hash ?? GENESIS;
+        const at = new Date().toISOString();
+        auditLog.push({ ...e, id: auditLog.length + 1, at, prevHash, hash: auditHash(prevHash, { ...e, at }) });
+      },
+      all: async (limit = 1000) => auditLog.slice(-limit),
+      verify: async () => {
+        let prev = GENESIS;
+        for (const e of auditLog) {
+          if (e.prevHash !== prev || e.hash !== auditHash(prev, e)) return { intact: false, checked: auditLog.length, firstBrokenId: e.id };
+          prev = e.hash!;
+        }
+        return { intact: true, checked: auditLog.length };
+      },
+    },
+    close: async () => {},
   };
+}
+
+// Hash chain shared with the PostgreSQL trigger (db/migrations/002): sha256 of
+// the previous hash and the entry's canonical JSON.
+import { createHash } from 'node:crypto';
+export const GENESIS = '0'.repeat(64);
+export function auditHash(prevHash: string, e: Pick<AuditEntry, 'at' | 'actor' | 'action' | 'entity' | 'entityId' | 'details'>): string {
+  const body = JSON.stringify([new Date(e.at).toISOString(), e.actor, e.action, e.entity, e.entityId, canonical(e.details)]);
+  return createHash('sha256').update(prevHash + body).digest('hex');
+}
+export function canonical(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(canonical);
+  if (v && typeof v === 'object') {
+    return Object.fromEntries(Object.keys(v as object).sort().map((k) => [k, canonical((v as Record<string, unknown>)[k])]));
+  }
+  return v;
 }

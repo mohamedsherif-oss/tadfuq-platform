@@ -23,17 +23,17 @@ export class InvoiceService {
         : doc.receiverId === sme.taxRegistrationNo ? 'payable' : undefined;
       if (!direction) { result.skipped++; continue; }   // not this SME's document
 
-      const cp = this.upsertCounterparty(
+      const cp = await this.upsertCounterparty(
         direction === 'receivable' ? doc.receiverId : doc.issuerId,
         direction === 'receivable' ? doc.receiverName : doc.issuerName,
       );
-      const existing = this.store.invoices.byEtaUuid(doc.uuid);
+      const existing = await this.store.invoices.byEtaUuid(doc.uuid);
       const record = this.toInvoice(doc, sme.id, direction, cp, existing);
-      this.store.invoices.put(record);
+      await this.store.invoices.put(record);
       if (existing) result.updated++; else result.created++;
     }
 
-    this.store.audit.append({ actor, action: 'invoices.synced', entity: 'sme', entityId: sme.id, details: { ...range, ...result } });
+    await this.store.audit.append({ actor, action: 'invoices.synced', entity: 'sme', entityId: sme.id, details: { ...range, ...result } });
     return result;
   }
 
@@ -60,8 +60,8 @@ export class InvoiceService {
     };
   }
 
-  private upsertCounterparty(taxNo: string, name: string): Counterparty {
-    const found = this.store.counterparties.byTaxNo(taxNo);
+  private async upsertCounterparty(taxNo: string, name: string): Promise<Counterparty> {
+    const found = await this.store.counterparties.byTaxNo(taxNo);
     if (found) return found;
     return this.store.counterparties.put({
       id: this.store.newId(), taxRegistrationNo: taxNo, legalName: name, blocked: false,
@@ -70,19 +70,19 @@ export class InvoiceService {
   }
 
   /** Records a payment (from bank reconciliation in production). */
-  markPaid(invoiceId: string, paidAt: string, actor: string): Invoice {
-    const inv = this.store.invoices.get(invoiceId);
+  async markPaid(invoiceId: string, paidAt: string, actor: string): Promise<Invoice> {
+    const inv = await this.store.invoices.get(invoiceId);
     if (!inv) throw unprocessable('Unknown invoice');
     inv.paidAt = paidAt;
-    this.store.invoices.put(inv);
-    this.store.audit.append({ actor, action: 'invoice.paid', entity: 'invoice', entityId: inv.id, details: { paidAt } });
+    await this.store.invoices.put(inv);
+    await this.store.audit.append({ actor, action: 'invoice.paid', entity: 'invoice', entityId: inv.id, details: { paidAt } });
     return inv;
   }
 
   /** Every buyer's payment record across ALL SMEs on the platform: the network effect. */
-  buyerHistory(counterpartyId: string): PaymentRecord[] {
-    return this.store.invoices.all()
-      .filter((i) => i.counterpartyId === counterpartyId && i.direction === 'receivable' && i.docType === 'I' && i.etaStatus === 'Valid')
+  async buyerHistory(counterpartyId: string): Promise<PaymentRecord[]> {
+    return (await this.store.invoices.byCounterparty(counterpartyId))
+      .filter((i) => i.direction === 'receivable' && i.docType === 'I' && i.etaStatus === 'Valid')
       .map((i) => ({ counterpartyId, dueDate: i.dueDate, paidAt: i.paidAt, totalPiastres: i.totalPiastres }));
   }
 }

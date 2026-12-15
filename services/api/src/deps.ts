@@ -1,0 +1,65 @@
+import { HttpEtaClient, MockEtaClient } from './adapters/eta.js';
+import { HttpForecastClient } from './adapters/forecast.js';
+import { InMemoryFactoringRegistry } from './adapters/fra-registry.js';
+import { MockIdentityProvider } from './adapters/identity.js';
+import { FineractLoanCore, MockLoanCore, type LoanCore } from './adapters/loan-core.js';
+import { MockPaymentProvider, MockScreeningProvider } from './adapters/payments.js';
+import { CequensSms, MockSms, type SmsSender } from './adapters/sms.js';
+import type { Deps } from './app.js';
+import { loadConfig, type AppConfig } from './config/index.js';
+import { migrate } from './db/migrate.js';
+import { MemoryKeyValue, RedisKeyValue, type KeyValue } from './infra/kv.js';
+import { isoDate } from './lib/dates.js';
+import { FieldCipher } from './lib/secrets.js';
+import { PgStore } from './repositories/pg-store.js';
+import { createInMemoryStore, type Store } from './repositories/store.js';
+
+/** Builds every dependency from configuration: real systems where configured, mocks otherwise. */
+export async function createDeps(config: AppConfig = loadConfig(), env: NodeJS.ProcessEnv = process.env): Promise<Deps> {
+  let store: Store;
+  if (config.store === 'postgres') {
+    if (!config.databaseUrl) throw new Error('STORE=postgres needs DATABASE_URL');
+    if (config.migrateOnStart) await migrate(config.databaseUrl, undefined, (m) => console.log(`[migrate] ${m}`));
+    store = PgStore.connect(config.databaseUrl, new FieldCipher(config.fieldKey));
+  } else {
+    store = createInMemoryStore();
+  }
+  const kv: KeyValue = config.redisUrl ? new RedisKeyValue(config.redisUrl) : new MemoryKeyValue();
+
+  return {
+    config,
+    store,
+    kv,
+    eta: config.eta.mode === 'live' ? new HttpEtaClient(config.eta.identityBaseUrl, config.eta.apiBaseUrl) : new MockEtaClient(),
+    registry: new InMemoryFactoringRegistry(),
+    loanCore: loanCoreFrom(env),
+    payments: new MockPaymentProvider(),
+    screening: new MockScreeningProvider(),
+    forecast: new HttpForecastClient(config.forecastServiceUrl),
+    sms: smsFrom(env, config),
+    identity: new MockIdentityProvider(),
+    today: () => isoDate(new Date()),
+    close: async () => { await store.close(); await kv.close(); },
+  };
+}
+
+function loanCoreFrom(env: NodeJS.ProcessEnv): LoanCore {
+  if (env.LOAN_CORE !== 'fineract') return new MockLoanCore();
+  const need = (k: string) => { const v = env[k]; if (!v) throw new Error(`LOAN_CORE=fineract needs ${k}`); return v; };
+  return new FineractLoanCore({
+    baseUrl: need('FINERACT_URL'),
+    tenant: env.FINERACT_TENANT ?? 'default',
+    username: need('FINERACT_USERNAME'),
+    password: need('FINERACT_PASSWORD'),
+    officeId: Number(env.FINERACT_OFFICE_ID ?? 1),
+    productIds: { factoring: Number(need('FINERACT_FACTORING_PRODUCT_ID')), supplier_finance: Number(need('FINERACT_SUPPLIER_FINANCE_PRODUCT_ID')) },
+    discountChargeId: Number(need('FINERACT_DISCOUNT_CHARGE_ID')),
+    feeChargeId: Number(need('FINERACT_FEE_CHARGE_ID')),
+  });
+}
+
+function smsFrom(env: NodeJS.ProcessEnv, config: AppConfig): SmsSender {
+  if (env.CEQUENS_TOKEN) return new CequensSms(env.CEQUENS_URL ?? 'https://apis.cequens.com', env.CEQUENS_TOKEN, env.SMS_SENDER ?? 'Tadfuq');
+  if (config.env === 'production') throw new Error('Production needs an SMS provider (CEQUENS_TOKEN)');
+  return new MockSms();
+}

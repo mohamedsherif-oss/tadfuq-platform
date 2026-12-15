@@ -1,5 +1,6 @@
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { z, ZodError } from 'zod';
+import type { UserDirectory } from './adapters/directory.js';
 import type { EtaClient } from './adapters/eta.js';
 import type { ForecastClient } from './adapters/forecast.js';
 import type { FactoringRegistry } from './adapters/fra-registry.js';
@@ -7,16 +8,19 @@ import type { IdentityProvider } from './adapters/identity.js';
 import type { LoanCore } from './adapters/loan-core.js';
 import type { PaymentProvider, ScreeningProvider } from './adapters/payments.js';
 import type { SmsSender } from './adapters/sms.js';
+import type { DocumentStorage } from './adapters/storage.js';
 import { authorize, principalOf, registerAuth } from './auth/authenticate.js';
 import { can, PERMISSIONS, type Permission } from './auth/permissions.js';
 import { StepUpService } from './auth/step-up.js';
 import type { AppConfig } from './config/index.js';
 import { registerIdempotency } from './infra/idempotency.js';
 import { LockBusyError, rateLimit, withLock, type KeyValue } from './infra/kv.js';
-import { AppError, notFound, unprocessable } from './lib/errors.js';
+import { AppError, conflict, notFound, unprocessable } from './lib/errors.js';
 import { isValidEgyptianIban, normalizeIban } from './lib/iban.js';
 import { toEgp } from './lib/money.js';
+import { FieldCipher } from './lib/secrets.js';
 import { ApprovalService } from './modules/approvals/approval-service.js';
+import { OnboardingService, type OwnerInput } from './modules/onboarding/onboarding-service.js';
 import { CashflowService } from './modules/cashflow/cashflow-service.js';
 import { FactoringService } from './modules/factoring/factoring-service.js';
 import { InvoiceService } from './modules/invoices/invoice-service.js';
@@ -36,17 +40,24 @@ export interface Deps {
   forecast: ForecastClient;
   sms: SmsSender;
   identity: IdentityProvider;
+  directory: UserDirectory;
+  storage: DocumentStorage;
   /** Injected clock so tests and demos can fix "today". */
   today: () => string;
   close: () => Promise<void>;
 }
 
 const egp = z.number().positive().max(1_000_000_000);
+const mobile = z.string().regex(/^\+20\d{10}$/, 'Egyptian mobile in +20 format');
+const lang = z.enum(['en', 'ar']).default('en');
+const companyRole = z.enum(['owner', 'signatory', 'finance_manager', 'viewer']);
+const b64 = z.string().max(8_000_000);
 const isoDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const API_RATE = { max: 300, windowSec: 60 };
 
 export function buildApp(deps: Deps): FastifyInstance {
-  const app = Fastify({ logger: deps.config.env !== 'test', trustProxy: true, bodyLimit: 6 * 1024 * 1024 });
+  // Identity checks carry three photos as base64: allow up to 24 MB bodies.
+  const app = Fastify({ logger: deps.config.env !== 'test', trustProxy: true, bodyLimit: 24 * 1024 * 1024 });
   const credit = deps.config.credit;
   const LINE = 'BANK-LINE-1';
 
@@ -64,14 +75,26 @@ export function buildApp(deps: Deps): FastifyInstance {
   const cashflow = new CashflowService(deps.store, deps.forecast);
   const stepUp = new StepUpService(deps.kv, deps.store, deps.sms, deps.identity);
   const approvals = new ApprovalService(deps.store);
+  const onboarding = new OnboardingService({
+    store: deps.store, kv: deps.kv, eta: deps.eta, invoices, directory: deps.directory, identity: deps.identity,
+    payments: deps.payments, sms: deps.sms, storage: deps.storage, cipher: new FieldCipher(deps.config.fieldKey),
+    policy: deps.config.onboarding, today: deps.today,
+  });
 
   // Two-person change of an SME's payout account (fraud-sensitive).
   approvals.register('payout_account.change', async (a, checker) => {
     const sme = await smes.get(a.entityId);
     sme.payoutIban = String(a.payload.iban);
+    if (a.payload.bank) sme.payoutBank = String(a.payload.bank);
+    if (a.payload.accountHolder) sme.payoutAccountHolder = String(a.payload.accountHolder);
     await deps.store.smes.put(sme);
     await deps.store.audit.append({ actor: checker.subject, action: 'sme.payout_account_changed', entity: 'sme', entityId: sme.id,
       details: { ibanLast4: sme.payoutIban.slice(-4), approvalId: a.id } });
+    // Every new payout account is confirmed with a test transfer (FRA Decision 140).
+    await onboarding.startPayoutVerification(sme, checker.subject);
+    await onboarding.notifyCompany(sme.id,
+      `Tadfuq: the payout account for ${sme.legalName} was changed to the account ending ${sme.payoutIban.slice(-4)}. If you did not ask for this, call Tadfuq now.`,
+      `تدفق: تم تغيير حساب الصرف لـ ${sme.legalName} إلى الحساب المنتهي بـ ${sme.payoutIban.slice(-4)}. إن لم تطلب ذلك اتصل بتدفق فورًا.`);
   });
 
   app.setErrorHandler((err, _req, reply) => {
@@ -84,7 +107,8 @@ export function buildApp(deps: Deps): FastifyInstance {
     return reply.status(500).send({ error: 'internal', message: 'Unexpected error' });
   });
 
-  registerAuth(app, deps.config.auth, deps.kv);
+  registerAuth(app, deps.config.auth, deps.kv, async (subject) =>
+    (await deps.store.companyUsers.bySubject(subject)).filter((u) => u.status === 'active').map((u) => ({ smeId: u.smeId, role: u.role })));
   registerIdempotency(app, deps.kv, (req) => principalOf(req).subject);
   app.addHook('preHandler', async (req) => {
     if (req.routeOptions.config?.public || !req.principal) return;
@@ -106,8 +130,21 @@ export function buildApp(deps: Deps): FastifyInstance {
   // --- Me, sign-in second step (FRA Decision 140) ---------------------------------------------
   app.get('/me', { config: { firstFactorOnly: true } }, async (req) => {
     const p = principalOf(req);
-    const perms = (Object.keys(PERMISSIONS) as Permission[]).filter((k) => can(p.roles, k, p.realm));
-    return { subject: p.subject, realm: p.realm, username: p.username, roles: p.roles, companies: p.companies, secondFactor: p.secondFactor, permissions: perms };
+    const permsFor = (roles: string[], realm: 'staff' | 'customers') => (Object.keys(PERMISSIONS) as Permission[]).filter((k) => can(roles, k, realm));
+    if (p.realm === 'staff') {
+      return { subject: p.subject, realm: p.realm, username: p.username, roles: p.roles, secondFactor: p.secondFactor, permissions: permsFor(p.roles, 'staff') };
+    }
+    // Invitations for this verified mobile number become memberships on first sign-in.
+    for (const smeId of await onboarding.claimInvitations(p.subject, p.phone)) {
+      const u = (await deps.store.companyUsers.bySubject(p.subject)).find((x) => x.smeId === smeId);
+      if (u) { p.companies.push(smeId); p.companyRoles[smeId] = [u.role]; }
+    }
+    const companies = await Promise.all(p.companies.map(async (id) => {
+      const sme = await deps.store.smes.get(id);
+      const roles = p.companyRoles[id] ?? [];
+      return { smeId: id, legalName: sme?.legalName, status: sme?.status, roles, permissions: permsFor(roles, 'customers') };
+    }));
+    return { subject: p.subject, realm: p.realm, username: p.username, secondFactor: p.secondFactor, companies };
   });
 
   app.get('/me/sign-ins', { config: { firstFactorOnly: true } }, async (req) => deps.store.signIns.bySubject(actor(req)));
@@ -125,6 +162,123 @@ export function buildApp(deps: Deps): FastifyInstance {
       selfieJpegBase64: z.string().max(5_000_000).optional(),
     }).parse(req.body);
     return stepUp.verify(principalOf(req), body, ctx(req));
+  });
+
+  // --- Sign-up and onboarding (system manual, section 2) ---------------------------------------
+  app.post('/signup/start', { config: { public: true } }, async (req) => {
+    const body = z.object({ phone: mobile, lang }).parse(req.body);
+    return onboarding.signupStart(body.phone, body.lang, req.ip);
+  });
+
+  app.post('/signup/complete', { config: { public: true } }, async (req, reply) => {
+    const body = z.object({
+      phone: mobile, code: z.string().regex(/^\d{6}$/), password: z.string().min(1).max(128),
+      fullName: z.string().min(3).max(120), email: z.string().email().optional(), lang,
+    }).parse(req.body);
+    return reply.status(201).send(await onboarding.signupComplete(body));
+  });
+
+  app.post('/applications', async (req, reply) => {
+    const body = z.object({
+      taxRegistrationNo: z.string(), etaClientId: z.string().min(1), etaClientSecret: z.string().min(1), consent: z.boolean(),
+    }).parse(req.body);
+    const sme = await onboarding.createApplication(principalOf(req), body);
+    return reply.status(201).send(await onboarding.application(sme));
+  });
+
+  app.get('/applications', async (req) => {
+    authorize(req, 'applications.read');
+    const { status } = z.object({ status: z.enum(['draft', 'in_review', 'active', 'declined', 'suspended']).default('in_review') }).parse(req.query);
+    return Promise.all((await deps.store.smes.byStatus(status)).map((s) => onboarding.application(s)));
+  });
+
+  app.get('/smes/:smeId/application', async (req) => onboarding.application(await smeFor(req, 'company.read')));
+
+  app.put('/smes/:smeId/application/payout-account', async (req) => {
+    const sme = await smeFor(req, 'onboarding.edit');
+    const body = z.object({ bank: z.string().min(2), accountHolder: z.string().min(2), iban: z.string() }).parse(req.body);
+    return onboarding.setPayoutAccount(sme, principalOf(req), body);
+  });
+
+  app.post('/smes/:smeId/documents', async (req, reply) => {
+    const sme = await smeFor(req, 'onboarding.edit');
+    const body = z.object({
+      docType: z.enum(['commercial_register', 'tax_card', 'signatory_national_id', 'bank_letter', 'other']),
+      fileName: z.string().min(1).max(200), contentType: z.enum(['application/pdf', 'image/jpeg', 'image/png']),
+      dataBase64: b64, issuedOn: isoDay.optional(),
+    }).parse(req.body);
+    const { storageKey: _k, ...doc } = await onboarding.uploadDocument(sme, principalOf(req), body);
+    return reply.status(201).send(doc);
+  });
+
+  app.get('/smes/:smeId/documents', async (req) => {
+    const sme = await smeFor(req, 'documents.read');
+    return (await deps.store.documents.bySme(sme.id)).map(({ storageKey: _k, ...d }) => d);
+  });
+
+  app.get('/documents/:documentId/content', async (req, reply) => {
+    const doc = await deps.store.documents.get((req.params as { documentId: string }).documentId);
+    if (!doc) throw notFound('Document');
+    authorize(req, 'documents.read', doc.smeId);
+    const { data } = await onboarding.openDocument(doc.id, principalOf(req));
+    return reply.header('content-type', doc.contentType).header('cache-control', 'no-store')
+      .header('content-disposition', `inline; filename="${encodeURIComponent(doc.fileName)}"`).send(data);
+  });
+
+  app.put('/smes/:smeId/owners', async (req) => {
+    const sme = await smeFor(req, 'onboarding.edit');
+    const owner = z.object({
+      fullName: z.string().min(3).max(120), nationality: z.string().length(2), idType: z.enum(['national_id', 'passport']),
+      idNumber: z.string().min(6).max(20), dateOfBirth: isoDay, sharePercent: z.number().min(0).max(100),
+      roles: z.array(z.enum(['shareholder', 'director', 'manager', 'signatory'])).min(1), pep: z.boolean(),
+    });
+    const { owners } = z.object({ owners: z.array(owner).min(1).max(50) }).parse(req.body);
+    return onboarding.setOwners(sme, principalOf(req), owners as OwnerInput[]);
+  });
+
+  app.post('/smes/:smeId/identity', async (req) => {
+    const sme = await smeFor(req, 'identity.verify');
+    const body = z.object({
+      nationalId: z.string(), fullName: z.string().min(3).max(120),
+      frontJpegBase64: b64, backJpegBase64: b64, selfieJpegBase64: b64,
+    }).parse(req.body);
+    return onboarding.verifyIdentity(sme, principalOf(req), body);
+  });
+
+  app.post('/smes/:smeId/submit', async (req) => onboarding.submit(await smeFor(req, 'onboarding.submit'), principalOf(req)));
+
+  app.get('/smes/:smeId/payout-verification', async (req) => onboarding.payoutStatus((await smeFor(req, 'company.read')).id));
+
+  app.post('/smes/:smeId/payout-verification/confirm', async (req) => {
+    const sme = await smeFor(req, 'payout_account.confirm');
+    const { amount } = z.object({ amount: z.string().max(10) }).parse(req.body);
+    return onboarding.confirmPayoutAmount(sme, principalOf(req), amount);
+  });
+
+  app.post('/smes/:smeId/payout-verification/restart', async (req) => {
+    const sme = await smeFor(req, 'payout_verification.restart');
+    await onboarding.startPayoutVerification(sme, actor(req));
+    return onboarding.payoutStatus(sme.id);
+  });
+
+  // --- Team: the owner invites users and sets their role ------------------------------------------
+  app.get('/smes/:smeId/users', async (req) => onboarding.listUsers((await smeFor(req, 'company.read')).id));
+
+  app.post('/smes/:smeId/users', async (req, reply) => {
+    const sme = await smeFor(req, 'company.manage_users');
+    const body = z.object({ phone: mobile, fullName: z.string().min(3).max(120), email: z.string().email().optional(), role: companyRole }).parse(req.body);
+    return reply.status(201).send(await onboarding.invite(sme, principalOf(req), body));
+  });
+
+  app.patch('/smes/:smeId/users/:userId', async (req) => {
+    const sme = await smeFor(req, 'company.manage_users');
+    const { role } = z.object({ role: companyRole }).parse(req.body);
+    return onboarding.changeRole(sme, principalOf(req), (req.params as { userId: string }).userId, role);
+  });
+
+  app.delete('/smes/:smeId/users/:userId', async (req) => {
+    const sme = await smeFor(req, 'company.manage_users');
+    return onboarding.removeUser(sme, principalOf(req), (req.params as { userId: string }).userId);
   });
 
   // --- SMEs -------------------------------------------------------------------
@@ -154,9 +308,12 @@ export function buildApp(deps: Deps): FastifyInstance {
   app.post('/smes/:smeId/payout-account', async (req, reply) => {
     const p = authorize(req, 'payout_account.propose');
     await smes.get(smeParam(req));
-    const body = z.object({ iban: z.string(), signedRequestRef: z.string().min(3) }).parse(req.body);
+    const body = z.object({ iban: z.string(), signedRequestRef: z.string().min(3), bank: z.string().optional(), accountHolder: z.string().optional() }).parse(req.body);
     if (!isValidEgyptianIban(body.iban)) throw unprocessable('Not a valid Egyptian IBAN');
-    const a = await approvals.propose('payout_account.change', 'sme', smeParam(req), { iban: normalizeIban(body.iban), signedRequestRef: body.signedRequestRef }, p);
+    const pending = (await deps.store.payoutVerifications.bySme(smeParam(req)))[0];
+    if (pending?.status === 'pending_send') throw conflict('A test transfer to the current account is waiting to be sent; change the account after it goes out');
+    const a = await approvals.propose('payout_account.change', 'sme', smeParam(req),
+      { iban: normalizeIban(body.iban), signedRequestRef: body.signedRequestRef, bank: body.bank, accountHolder: body.accountHolder }, p);
     return reply.status(202).send(a);
   });
 

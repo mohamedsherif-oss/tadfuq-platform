@@ -1,3 +1,4 @@
+import { KeycloakDirectory, MockDirectory, type UserDirectory } from './adapters/directory.js';
 import { HttpEtaClient, MockEtaClient } from './adapters/eta.js';
 import { HttpForecastClient } from './adapters/forecast.js';
 import { InMemoryFactoringRegistry } from './adapters/fra-registry.js';
@@ -5,6 +6,7 @@ import { MockIdentityProvider } from './adapters/identity.js';
 import { FineractLoanCore, MockLoanCore, type LoanCore } from './adapters/loan-core.js';
 import { MockPaymentProvider, MockScreeningProvider } from './adapters/payments.js';
 import { CequensSms, MockSms, type SmsSender } from './adapters/sms.js';
+import { EncryptedStorage, LocalDiskStorage, MemoryStorage } from './adapters/storage.js';
 import type { Deps } from './app.js';
 import { loadConfig, type AppConfig } from './config/index.js';
 import { migrate } from './db/migrate.js';
@@ -38,6 +40,8 @@ export async function createDeps(config: AppConfig = loadConfig(), env: NodeJS.P
     forecast: new HttpForecastClient(config.forecastServiceUrl),
     sms: smsFrom(env, config),
     identity: new MockIdentityProvider(),
+    directory: directoryFrom(env, config),
+    storage: new EncryptedStorage(config.documentDir ? new LocalDiskStorage(config.documentDir) : new MemoryStorage(), new FieldCipher(config.fieldKey)),
     today: () => isoDate(new Date()),
     close: async () => { await store.close(); await kv.close(); },
   };
@@ -62,4 +66,12 @@ function smsFrom(env: NodeJS.ProcessEnv, config: AppConfig): SmsSender {
   if (env.CEQUENS_TOKEN) return new CequensSms(env.CEQUENS_URL ?? 'https://apis.cequens.com', env.CEQUENS_TOKEN, env.SMS_SENDER ?? 'Tadfuq');
   if (config.env === 'production') throw new Error('Production needs an SMS provider (CEQUENS_TOKEN)');
   return new MockSms();
+}
+
+function directoryFrom(env: NodeJS.ProcessEnv, config: AppConfig): UserDirectory {
+  if (env.KEYCLOAK_ADMIN_CLIENT_SECRET) {
+    return new KeycloakDirectory(config.auth.keycloakUrl, config.auth.customerRealm, env.KEYCLOAK_ADMIN_CLIENT_ID ?? 'tadfuq-api-admin', env.KEYCLOAK_ADMIN_CLIENT_SECRET);
+  }
+  if (config.env === 'production') throw new Error('Production needs KEYCLOAK_ADMIN_CLIENT_SECRET to create customer accounts');
+  return new MockDirectory();
 }

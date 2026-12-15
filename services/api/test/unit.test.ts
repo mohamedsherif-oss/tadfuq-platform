@@ -27,7 +27,7 @@ const buyer = (over: Partial<Counterparty> = {}): Counterparty => ({
   id: 'b1', taxRegistrationNo: '300000009', legalName: 'Buyer', blocked: false, defaultPaymentTermsDays: 60, ...over,
 });
 const sme: Sme = {
-  id: 's1', legalName: 'SME', taxRegistrationNo: '200000009', etaOnboardedOn: '2024-01-01', iscoreScore: 700,
+  id: 's1', legalName: 'SME', taxRegistrationNo: '200000009', status: 'active', etaOnboardedOn: '2024-01-01', iscoreScore: 700,
   kycStatus: 'verified', createdAt: TODAY,
 };
 const invoice = (over: Partial<Invoice> = {}): Invoice => ({

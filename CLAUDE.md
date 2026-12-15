@@ -8,16 +8,18 @@ Founders: Bassel Rahmy (CEO), Waleid Gamal Eldien (Chairman), Mohamed Sherif Abd
 
 ```
 services/api/       TypeScript, Node 22, Fastify 5, Zod. Domain logic and HTTP API
-  src/adapters/     ETA, FRA registry, loan core (Fineract + mock), payments, forecast, SMS (Cequens), eKYC face match
+  src/adapters/     ETA, FRA registry, loan core (Fineract + mock), payments, forecast, SMS (Cequens), eKYC (ID check, face match),
+                    user directory (Keycloak admin), document storage (encrypted)
   src/auth/         Keycloak token checks, roles → permissions, FRA 140 second step (SMS + location / selfie)
   src/infra/        Redis key-value: idempotency keys, locks, rate limits
-  src/modules/      smes, invoices, credit (scoring), factoring, payments, cashflow, approvals (maker-checker)
+  src/modules/      smes, onboarding (sign-up, application, documents, owners, identity, test transfer, team), invoices,
+                    credit (scoring), factoring, payments, cashflow, approvals (maker-checker)
   src/repositories/ Store interface (async): PostgreSQL (pg-store.ts) and in-memory (tests)
   src/jobs/         background jobs; src/worker.ts runs them on BullMQ
   src/db/migrate.ts applies db/migrations in order, refuses edited migrations
   test/             vitest: unit, API flows, platform (auth, idempotency, Fineract), PostgreSQL guarantees
 services/forecast/  Python, FastAPI, NumPy. Monte Carlo cash-flow forecast (model "mc-delay-v0.1")
-db/migrations/      PostgreSQL schema (001_init, 002_foundation). Never edit one that has run: add a new file
+db/migrations/      PostgreSQL schema (001_init, 002_foundation, 003_onboarding). Never edit one that has run: add a new file
 infra/keycloak/     the two realms (tadfuq-customers, tadfuq-staff), imported on start
 infra/fineract/     one-time product and charge set-up
 docs/               CONTEXT.md (background and decisions)
@@ -27,7 +29,8 @@ docs/               CONTEXT.md (background and decisions)
 
 ```bash
 cd services/api && npm install && npm run dev      # seeds demo SME "Nile Snacks Co."; in-memory unless DATABASE_URL is set
-cd services/api && npm test && npm run typecheck   # 38 tests, in-memory (4 PostgreSQL-only ones skip)
+cd services/api && npm test && npm run typecheck   # 47 tests, in-memory (PostgreSQL- and Keycloak-only ones skip)
+TEST_KEYCLOAK_URL=http://localhost:8080 npm test   # adds the live Keycloak directory test
 cd services/api && npm run test:pg                 # same tests on PostgreSQL + Redis (local servers)
 cd services/api && npm run migrate                 # apply migrations to DATABASE_URL
 cd services/api && npm run worker                  # background jobs (needs REDIS_URL)
@@ -46,6 +49,7 @@ Run the tests (in-memory and `test:pg`) and the typecheck before every commit. A
 - **Idempotency keys on every money-moving call** (`config: { idempotent: true }`), plus a Redis lock per record. A retry must never pay twice.
 - **Append-only, hash-chained audit log.** Every state change and decision writes an audit entry with the actor (the Keycloak subject). The database refuses UPDATE/DELETE; `GET /audit/verify` checks the chain.
 - **Maker-checker** (`ApprovalService`, `approvals` table) on: every credit approval (officer proposes, head of credit approves), terms changes, payout-account changes, payouts, write-offs, all settings changes, staff and role changes, FRA reports, high-risk AML decisions; customers' supplier payments ≥ EGP 100k need two approvers. The maker can never be the checker (API and database both refuse).
+- **Company access and roles live in Tadfuq's database** (`company_users`: owner, signatory, finance_manager, viewer, per company), not in Keycloak. Customers' `authorize(req, perm, smeId)` checks the role in that company. Invitations are by mobile number and are claimed when that verified number signs in.
 - **Authentication:** Keycloak, two realms. Customers: password + a second step (passkey/"this phone" in Keycloak, or the API's SMS code + location or selfie). Staff: password + authenticator app, enforced by the realm. `AUTH_MODE=dev` header auth exists for development and tests only and is refused in production. Permissions live in `src/auth/permissions.ts`; check them on every route with `authorize()`.
 - **Secrets at rest are encrypted** (ETA credentials: AES-256-GCM, `FIELD_ENCRYPTION_KEY`). Never log OTPs, passwords or full IBANs.
 - **FRA registry before payout.** An invoice must be checked and frozen on the FRA/e-finance factoring registry before any payout, and released at settlement (FRA Decision 51 of 2026).
@@ -81,10 +85,10 @@ These are planning assumptions; the head of credit will own them.
 ## Where things stand and what's next
 
 Done: starter codebase, clickable demo, demo video, design docs (links in `docs/CONTEXT.md`).
+Done 15 Dec 2026, step 4 (onboarding): sign-up by SMS code (account created in Keycloak via the tadfuq-api-admin service account), ETA link with eligibility (≥ 6 months, ≥ EGP 5m) and proposed limit (25% of turnover, rounded down to EGP 50k), payout account + test transfer (LFV- code, < EGP 1, 5 attempts, 7 days; amount stored only hashed/encrypted), KYC documents (PDF/JPG/PNG ≤ 5 MB, type sniffed, commercial register ≤ 3 months, encrypted at rest, every view audited), owners (all shareholders, 100%, ID numbers encrypted), signatory eKYC (3 attempts / 24 h), submit → in_review, team invites and roles.
 Done 15 Dec 2026 (branch build/r0-foundation), build steps 0–3: PostgreSQL store and migrations, Redis (idempotency, locks, rate limits, BullMQ worker), Keycloak realms and token checks, roles and permissions, FRA 140 second step, maker-checker, hash-chained audit, Fineract adapter, CI.
 
 Build plan (one step at a time, tests and a commit at the end of each):
-4. Onboarding: ETA link, documents, all shareholders (must total 100%), eKYC adapter, payout-account test transfer, customers invite their own users.
 5. Credit engine v2: turnover limit + grade, I-Score and bank statements, two-person approval, annual review.
 6. Factoring core: both collection routes, 15–120-day terms, agreement + e-signature, payouts and batches (two people), repayments and bank matching, late interest, dilution, default, write-off, recoveries, credit insurance.
 7. Buyer Portal (route 1) and notices of assignment.

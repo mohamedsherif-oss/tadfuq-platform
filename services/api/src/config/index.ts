@@ -22,6 +22,33 @@ export interface CreditPolicy {
 
 export type Grade = 'A' | 'B' | 'C' | 'D';
 
+/** Onboarding rules (system manual, section 2). Placeholders until the credit committee confirms them. */
+export interface OnboardingPolicy {
+  minTurnover12mPiastres: number;     // at least EGP 5m a year on the ETA
+  minMonthsHistory: number;           // at least 6 months of e-invoicing
+  limitShareBps: number;              // proposed limit = 25% of 12-month turnover
+  limitRoundingPiastres: number;      // rounded down to EGP 50,000
+  maxLimitPiastres: number;           // cap on any proposed limit
+  commercialRegisterMaxAgeDays: number;
+  maxDocumentBytes: number;
+  identityAttemptsPer24h: number;
+  payoutVerificationAttempts: number;
+  payoutVerificationValidDays: number;
+}
+
+export const defaultOnboardingPolicy: OnboardingPolicy = {
+  minTurnover12mPiastres: 5_000_000 * 100,
+  minMonthsHistory: 6,
+  limitShareBps: 2_500,
+  limitRoundingPiastres: 50_000 * 100,
+  maxLimitPiastres: 50_000_000 * 100,             // placeholder
+  commercialRegisterMaxAgeDays: 90,
+  maxDocumentBytes: 5 * 1024 * 1024,
+  identityAttemptsPer24h: 3,
+  payoutVerificationAttempts: 5,
+  payoutVerificationValidDays: 7,
+};
+
 export interface PaymentPolicy {
   dualApprovalThresholdPiastres: number; // at or above this, two approvers are needed
 }
@@ -40,6 +67,9 @@ export interface AppConfig {
   forecastServiceUrl: string;
   credit: CreditPolicy;
   payments: PaymentPolicy;
+  onboarding: OnboardingPolicy;
+  /** Where KYC documents are kept (encrypted). Unset = in memory (tests). */
+  documentDir?: string;
 }
 
 const EGP = 100; // piastres per pound
@@ -99,12 +129,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     forecastServiceUrl: env.FORECAST_URL ?? 'http://localhost:8000',
     credit: defaultCreditPolicy,
     payments: { dualApprovalThresholdPiastres: Number(env.DUAL_APPROVAL_EGP ?? 100_000) * EGP },
+    onboarding: defaultOnboardingPolicy,
+    documentDir: env.DOCUMENT_DIR,
   };
   if (appEnv === 'production') {
     if (cfg.auth.mode !== 'keycloak') throw new Error('Production requires AUTH_MODE=keycloak');
     if (cfg.fieldKey === DEV_ONLY_KEY) throw new Error('Production requires FIELD_ENCRYPTION_KEY');
     if (cfg.store !== 'postgres') throw new Error('Production requires DATABASE_URL (PostgreSQL)');
     if (!cfg.redisUrl) throw new Error('Production requires REDIS_URL');
+    if (!cfg.documentDir) throw new Error('Production requires DOCUMENT_DIR (or the object-storage adapter)');
   }
   return cfg;
 }

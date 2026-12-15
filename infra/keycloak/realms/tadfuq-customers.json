@@ -43,26 +43,6 @@
     "RS256"
   ],
   "webAuthnPolicyUserVerificationRequirement": "required",
-  "roles": {
-    "realm": [
-      {
-        "name": "owner",
-        "description": "Business owner: invites users, signs"
-      },
-      {
-        "name": "signatory",
-        "description": "Authorised signatory: signs financing"
-      },
-      {
-        "name": "finance_manager",
-        "description": "Prepares requests and payments"
-      },
-      {
-        "name": "viewer",
-        "description": "Read only"
-      }
-    ]
-  },
   "clients": [
     {
       "clientId": "tadfuq-api",
@@ -107,22 +87,6 @@
             "included.custom.audience": "tadfuq-api",
             "access.token.claim": "true",
             "id.token.claim": "false",
-            "introspection.token.claim": "true"
-          }
-        },
-        {
-          "name": "companies",
-          "protocol": "openid-connect",
-          "protocolMapper": "oidc-usermodel-attribute-mapper",
-          "consentRequired": false,
-          "config": {
-            "user.attribute": "companies",
-            "claim.name": "tadfuq_companies",
-            "jsonType.label": "String",
-            "multivalued": "true",
-            "access.token.claim": "true",
-            "id.token.claim": "true",
-            "userinfo.token.claim": "true",
             "introspection.token.claim": "true"
           }
         },
@@ -199,22 +163,6 @@
           }
         },
         {
-          "name": "companies",
-          "protocol": "openid-connect",
-          "protocolMapper": "oidc-usermodel-attribute-mapper",
-          "consentRequired": false,
-          "config": {
-            "user.attribute": "companies",
-            "claim.name": "tadfuq_companies",
-            "jsonType.label": "String",
-            "multivalued": "true",
-            "access.token.claim": "true",
-            "id.token.claim": "true",
-            "userinfo.token.claim": "true",
-            "introspection.token.claim": "true"
-          }
-        },
-        {
           "name": "phone",
           "protocol": "openid-connect",
           "protocolMapper": "oidc-usermodel-attribute-mapper",
@@ -253,6 +201,23 @@
       "optionalClientScopes": [
         "offline_access"
       ]
+    },
+    {
+      "clientId": "tadfuq-api-admin",
+      "name": "Tadfuq API: create customer accounts",
+      "enabled": true,
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "${KC_API_ADMIN_SECRET:dev-only-api-admin-secret}",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "protocol": "openid-connect",
+      "defaultClientScopes": [
+        "basic",
+        "roles",
+        "kc-admin-api"
+      ]
     }
   ],
   "components": {
@@ -267,5 +232,18 @@
         }
       }
     ]
-  }
+  },
+  "users": [
+    {
+      "username": "service-account-tadfuq-api-admin",
+      "enabled": true,
+      "serviceAccountClientId": "tadfuq-api-admin",
+      "clientRoles": {
+        "realm-management": [
+          "manage-users",
+          "view-users"
+        ]
+      }
+    }
+  ]
 }

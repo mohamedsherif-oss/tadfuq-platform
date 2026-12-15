@@ -7,6 +7,8 @@ import { MockIdentityProvider } from '../src/adapters/identity.js';
 import { MockLoanCore } from '../src/adapters/loan-core.js';
 import { MockPaymentProvider, MockScreeningProvider } from '../src/adapters/payments.js';
 import { MockSms } from '../src/adapters/sms.js';
+import { MockDirectory } from '../src/adapters/directory.js';
+import { EncryptedStorage, MemoryStorage } from '../src/adapters/storage.js';
 import { buildApp, type Deps } from '../src/app.js';
 import { loadConfig } from '../src/config/index.js';
 import { migrate } from '../src/db/migrate.js';
@@ -77,6 +79,8 @@ export async function setup(opts: { seed?: boolean } = {}) {
     forecast: new StubForecast(),
     sms: new MockSms(),
     identity: new MockIdentityProvider(),
+    directory: new MockDirectory(),
+    storage: new EncryptedStorage(new MemoryStorage(), new FieldCipher(DEV_ONLY_KEY)),
     today: () => TODAY,
     close: async () => { await store.close(); await kv.close(); },
   };

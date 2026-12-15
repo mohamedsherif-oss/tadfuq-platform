@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type {
-  Approval, AuditEntry, Counterparty, CreditAssessment, FactoringRequest, Id, Invoice, SignInEvent, Sme,
-  SmeSupplier, SupplierPayment,
+  Approval, AuditEntry, CompanyUser, Counterparty, CreditAssessment, FactoringRequest, Id, IdentityCheck, Invoice,
+  PayoutVerification, SignInEvent, Sme, SmeDocument, SmeOwner, SmeSupplier, SupplierPayment,
 } from '../domain/types.js';
 
 /**
@@ -13,7 +13,20 @@ export interface Store {
   newId(): Id;
   /** Runs fn atomically. In PostgreSQL this is one database transaction. */
   transaction<T>(fn: () => Promise<T>): Promise<T>;
-  smes: Table<Sme> & { byTaxNo(taxNo: string): Promise<Sme | undefined> };
+  smes: Table<Sme> & { byTaxNo(taxNo: string): Promise<Sme | undefined>; byStatus(status: Sme['status']): Promise<Sme[]> };
+  companyUsers: Table<CompanyUser> & {
+    bySme(smeId: Id): Promise<CompanyUser[]>;
+    bySubject(subject: string): Promise<CompanyUser[]>;
+    invitedByPhone(phone: string): Promise<CompanyUser[]>;
+  };
+  documents: Table<SmeDocument> & { bySme(smeId: Id): Promise<SmeDocument[]> };
+  /** Replaces the whole owner list of a company in one go. */
+  owners: { bySme(smeId: Id): Promise<SmeOwner[]>; get(id: Id): Promise<SmeOwner | undefined>; put(o: SmeOwner): Promise<SmeOwner>; replaceForSme(smeId: Id, owners: SmeOwner[]): Promise<void> };
+  identityChecks: Table<IdentityCheck> & { bySme(smeId: Id): Promise<IdentityCheck[]> };
+  payoutVerifications: Table<PayoutVerification> & {
+    bySme(smeId: Id): Promise<PayoutVerification[]>;
+    byStatus(status: PayoutVerification['status']): Promise<PayoutVerification[]>;
+  };
   counterparties: Table<Counterparty> & { byTaxNo(taxNo: string): Promise<Counterparty | undefined> };
   invoices: Table<Invoice> & {
     byEtaUuid(uuid: string): Promise<Invoice | undefined>;
@@ -71,6 +84,29 @@ class MemBySme<T extends { id: Id; smeId: Id }> extends MemTable<T> {
 class MemByTaxNo<T extends { id: Id; taxRegistrationNo: string }> extends MemTable<T> {
   async byTaxNo(taxNo: string) { return this.where((r) => r.taxRegistrationNo === taxNo)[0]; }
 }
+class MemSmes extends MemByTaxNo<Sme> {
+  async byStatus(status: Sme['status']) { return this.where((s) => s.status === status); }
+}
+class MemCompanyUsers extends MemBySme<CompanyUser> {
+  async bySubject(subject: string) { return this.where((u) => u.subject === subject && u.status !== 'removed'); }
+  async invitedByPhone(phone: string) { return this.where((u) => u.phone === phone && u.status === 'invited'); }
+}
+class MemNewestFirst<T extends { id: Id; smeId: Id; createdAt: string }> extends MemTable<T> {
+  async bySme(smeId: Id) { return this.where((r) => r.smeId === smeId).sort((a, b) => b.createdAt.localeCompare(a.createdAt)); }
+}
+class MemPayoutVerifications extends MemNewestFirst<PayoutVerification> {
+  async byStatus(status: PayoutVerification['status']) { return this.where((r) => r.status === status); }
+}
+class MemDocuments extends MemTable<SmeDocument> {
+  async bySme(smeId: Id) { return this.where((d) => d.smeId === smeId).sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt)); }
+}
+class MemOwners extends MemTable<SmeOwner> {
+  async bySme(smeId: Id) { return this.where((o) => o.smeId === smeId); }
+  async replaceForSme(smeId: Id, owners: SmeOwner[]) {
+    for (const o of this.where((x) => x.smeId === smeId)) this.rows.delete(o.id);
+    for (const o of owners) await this.put(o);
+  }
+}
 class MemApprovals extends MemTable<Approval> {
   async pending() { return this.where((a) => a.status === 'pending'); }
 }
@@ -81,7 +117,12 @@ export function createInMemoryStore(): Store {
   return {
     newId: () => randomUUID(),
     transaction: (fn) => fn(),
-    smes: new MemByTaxNo<Sme>(),
+    smes: new MemSmes(),
+    companyUsers: new MemCompanyUsers(),
+    documents: new MemDocuments(),
+    owners: new MemOwners(),
+    identityChecks: new MemNewestFirst<IdentityCheck>(),
+    payoutVerifications: new MemPayoutVerifications(),
     counterparties: new MemByTaxNo<Counterparty>(),
     invoices: new MemInvoices(),
     assessments: new MemTable<CreditAssessment>(),

@@ -24,14 +24,14 @@ export async function expireOffers(deps: Deps): Promise<{ expired: number }> {
   return { expired };
 }
 
-/** Pulls the last N days of e-invoices for every verified SME connected to the ETA. */
+/** Pulls the last N days of e-invoices for every applicant and active SME connected to the ETA. */
 export async function syncAllEta(deps: Deps, days = 30): Promise<{ smes: number; failed: { smeId: string; error: string }[] }> {
   const invoices = new InvoiceService(deps.store, deps.eta);
   const to = deps.today();
   const failed: { smeId: string; error: string }[] = [];
   let count = 0;
   for (const sme of await deps.store.smes.all()) {
-    if (sme.kycStatus !== 'verified' || !sme.etaCredentials) continue;
+    if (!['draft', 'in_review', 'active'].includes(sme.status) || !sme.etaCredentials) continue;
     count++;
     try { await invoices.syncFromEta(sme, { from: addDays(to, -days), to }, 'system:jobs'); }
     catch (e) { failed.push({ smeId: sme.id, error: (e as Error).message }); }
@@ -39,8 +39,21 @@ export async function syncAllEta(deps: Deps, days = 30): Promise<{ smes: number;
   return { smes: count, failed };
 }
 
+/** Sends waiting payout-account test transfers. Uses the same service as the API. */
+export async function sendPayoutVerifications(deps: Deps) {
+  const { OnboardingService } = await import('../modules/onboarding/onboarding-service.js');
+  const { FieldCipher } = await import('../lib/secrets.js');
+  const svc = new OnboardingService({
+    store: deps.store, kv: deps.kv, eta: deps.eta, invoices: new InvoiceService(deps.store, deps.eta), directory: deps.directory,
+    identity: deps.identity, payments: deps.payments, sms: deps.sms, storage: deps.storage, cipher: new FieldCipher(deps.config.fieldKey),
+    policy: deps.config.onboarding, today: deps.today,
+  });
+  return svc.sendPendingVerifications();
+}
+
 export const JOBS = {
   'offers.expire': { every: '*/15 * * * *', run: (d: Deps) => expireOffers(d) },
-  'eta.sync-all': { every: '30 1 * * *', run: (d: Deps) => syncAllEta(d) },   // 01:30 Cairo, after the ETA's daily cut
+  'eta.sync-all': { every: '30 1 * * *', run: (d: Deps) => syncAllEta(d) },
+  'payout-verifications.send': { every: '*/30 8-17 * * 0-4', run: (d: Deps) => sendPayoutVerifications(d) },   // Cairo banking hours, Sun–Thu   // 01:30 Cairo, after the ETA's daily cut
 } as const;
 export type JobName = keyof typeof JOBS;

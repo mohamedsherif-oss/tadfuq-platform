@@ -3,18 +3,21 @@ import { createRemoteJWKSet, jwtVerify, type JWTPayload } from 'jose';
 import type { AuthConfig } from '../config/index.js';
 import type { KeyValue } from '../infra/kv.js';
 import { AppError } from '../lib/errors.js';
-import { can, CUSTOMER_ROLES, STAFF_ROLES, type Permission } from './permissions.js';
+import { can, STAFF_ROLES, type Permission } from './permissions.js';
 
 /** Who is calling. Built from a verified Keycloak token (or dev headers in development). */
 export interface Principal {
   subject: string;                     // Keycloak user id; also the actor in the audit log
   realm: 'staff' | 'customers';
   username: string;
+  name?: string;
   /** Verified mobile (E.164), from Keycloak's phone_number claim. */
   phone?: string;
   roles: string[];
   /** Customer companies this user belongs to (SME ids). Staff: empty. */
   companies: string[];
+  /** Customer: role in each company, from Tadfuq's own records (company_users). */
+  companyRoles: Record<string, string[]>;
   sessionId?: string;
   /** Factors Keycloak already checked (e.g. pwd, otp, webauthn). */
   amr: string[];
@@ -38,7 +41,10 @@ export const forbidden = (msg: string) => new AppError(403, 'forbidden', msg);
 /** Second factors Keycloak itself can satisfy (passkey, authenticator app). */
 const STRONG_AMR = ['webauthn', 'hwk', 'otp', 'mfa'];
 
-export function registerAuth(app: FastifyInstance, cfg: AuthConfig, kv: KeyValue) {
+/** Looks up a customer user's active memberships: company id and role. */
+export type MembershipLookup = (subject: string) => Promise<{ smeId: string; role: string }[]>;
+
+export function registerAuth(app: FastifyInstance, cfg: AuthConfig, kv: KeyValue, memberships: MembershipLookup) {
   const verifiers = cfg.mode === 'keycloak' ? {
     staff: keycloakVerifier(cfg, cfg.staffRealm),
     customers: keycloakVerifier(cfg, cfg.customerRealm),
@@ -48,6 +54,13 @@ export function registerAuth(app: FastifyInstance, cfg: AuthConfig, kv: KeyValue
   app.addHook('onRequest', async (req) => {
     if (req.routeOptions.config?.public) return;
     const p = verifiers ? await fromBearer(req, verifiers, cfg) : fromDevHeaders(req);
+    if (p.realm === 'customers') {
+      // Tadfuq's records decide company access and roles. In dev mode headers may add test companies.
+      for (const m of await memberships(p.subject)) {
+        p.companyRoles[m.smeId] = [m.role];
+        if (!p.companies.includes(m.smeId)) p.companies.push(m.smeId);
+      }
+    }
     if (p.realm === 'customers' && !p.secondFactor && p.sessionId) {
       p.secondFactor = (await kv.get(stepUpKey(p.sessionId))) === p.subject;
     }
@@ -69,10 +82,13 @@ export function principalOf(req: FastifyRequest): Principal {
 /** Throws 403 unless the caller holds the permission (and, for customers, belongs to the company). */
 export function authorize(req: FastifyRequest, permission: Permission, companyId?: string): Principal {
   const p = principalOf(req);
-  if (!can(p.roles, permission, p.realm)) throw forbidden(`Your role can't do this (${permission})`);
-  if (p.realm === 'customers' && companyId && !p.companies.includes(companyId)) {
-    throw forbidden('You are not a user of this company');
+  if (p.realm === 'customers') {
+    if (!companyId) throw forbidden('This needs a company');
+    if (!p.companies.includes(companyId)) throw forbidden('You are not a user of this company');
+    if (!can(p.companyRoles[companyId] ?? [], permission, 'customers')) throw forbidden(`Your role in this company can't do this (${permission})`);
+    return p;
   }
+  if (!can(p.roles, permission, p.realm)) throw forbidden(`Your role can't do this (${permission})`);
   return p;
 }
 
@@ -100,16 +116,18 @@ async function fromBearer(req: FastifyRequest, v: Record<'staff' | 'customers', 
 }
 
 export function principalFromClaims(c: JWTPayload, realm: 'staff' | 'customers'): Principal {
-  const allowed: readonly string[] = realm === 'staff' ? STAFF_ROLES : CUSTOMER_ROLES;
+  const allowed: readonly string[] = STAFF_ROLES;
   const realmRoles = ((c as { realm_access?: { roles?: string[] } }).realm_access?.roles ?? []).filter((r) => allowed.includes(r));
   const amr = (c.amr as string[] | undefined) ?? [];
   return {
     subject: String(c.sub),
     realm,
     username: String((c as { preferred_username?: string }).preferred_username ?? c.sub),
+    name: (c as { name?: string }).name,
     phone: (c as { phone_number?: string }).phone_number,
-    roles: realmRoles,
-    companies: realm === 'customers' ? toList((c as { tadfuq_companies?: unknown }).tadfuq_companies) : [],
+    roles: realm === 'staff' ? realmRoles : [],
+    companies: [],
+    companyRoles: {},
     sessionId: (c as { sid?: string }).sid,
     amr,
     // Staff sign in with password + authenticator app, enforced by the staff realm itself.
@@ -117,7 +135,6 @@ export function principalFromClaims(c: JWTPayload, realm: 'staff' | 'customers')
   };
 }
 
-const toList = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : typeof v === 'string' ? [v] : []);
 
 /**
  * Development and tests only: trusts headers. x-actor (who), x-realm
@@ -129,10 +146,13 @@ function fromDevHeaders(req: FastifyRequest): Principal {
   const realm = h('x-realm') === 'customers' ? 'customers' : 'staff';
   const list = (s?: string) => (s ? s.split(',').map((x) => x.trim()).filter(Boolean) : []);
   const subject = h('x-actor') ?? 'anonymous';
+  const roles = list(h('x-roles')).length ? list(h('x-roles')) : realm === 'staff' ? ['admin'] : ['owner'];
+  const companies = realm === 'customers' ? list(h('x-companies')) : [];
   return {
-    subject, realm, username: subject, phone: h('x-phone'),
-    roles: list(h('x-roles')).length ? list(h('x-roles')) : realm === 'staff' ? ['admin'] : ['owner'],
-    companies: list(h('x-companies')),
+    subject, realm, username: subject, name: h('x-name'), phone: h('x-phone'),
+    roles: realm === 'staff' ? roles : [],
+    companies,
+    companyRoles: Object.fromEntries(companies.map((c) => [c, roles])),
     sessionId: h('x-session'),
     amr: [],
     secondFactor: realm === 'staff' || h('x-second-factor') !== 'pending',

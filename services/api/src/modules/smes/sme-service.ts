@@ -32,6 +32,7 @@ export class SmeService {
       payoutIban: input.payoutIban ? normalizeIban(input.payoutIban) : undefined,
       etaCredentials: input.etaCredentials,
       kycStatus: 'pending',
+      status: 'draft',
       createdAt: new Date().toISOString(),
     };
     await this.store.smes.put(sme);

@@ -43,7 +43,7 @@ docker compose up --build    # API :3000, worker, forecast :8000, PostgreSQL :54
 **Running the tests.**
 
 ```bash
-cd services/api && npm test          # 38 tests, in-memory (4 PostgreSQL-only ones skip)
+cd services/api && npm test          # 47 tests, in-memory (PostgreSQL- and Keycloak-only ones skip)
 cd services/api && npm run test:pg   # the same tests on PostgreSQL + Redis
 cd services/forecast && pytest       # 5 tests: delay learning, gap detection, API
 ```
@@ -86,7 +86,18 @@ Money-moving calls (`/factoring/:id/accept`, supplier payments) need an `Idempot
 | POST | `/smes/:id/invoices/sync` | Pull e-invoices from the ETA for a date range |
 | GET | `/smes/:id/invoices` | List invoices (`?direction=receivable|payable`) |
 | POST | `/invoices/:id/paid` | Record a payment; settles any factoring deal on that invoice |
-| GET | `/me` | Who am I, my roles and permissions |
+| GET | `/me` | Who am I; for customers, my companies with my role and permissions in each (claims invitations) |
+| POST | `/signup/start`, `/signup/complete` | New customer: SMS code, then name, email and password (account created in Keycloak) |
+| POST | `/applications` | Link the ETA portal (tax number + API credentials): checks eligibility, proposes a limit, opens a draft |
+| GET | `/applications?status=in_review` | Staff: applications waiting for a decision |
+| GET | `/smes/:id/application` | Every onboarding step, what is missing, whether it can be submitted |
+| PUT | `/smes/:id/application/payout-account` | Bank, holder and IBAN; starts the test transfer |
+| GET / POST | `/smes/:id/payout-verification`, `.../confirm`, `.../restart` | Test-transfer status (never the amount), enter the amount, staff restart |
+| POST / GET | `/smes/:id/documents`, `/documents/:id/content` | Upload KYC files (base64, ≤ 5 MB); open one (logged) |
+| PUT | `/smes/:id/owners` | Owners and controllers; shares must reach 100% |
+| POST | `/smes/:id/identity` | Signatory's national ID + selfie check (3 attempts a day) |
+| POST | `/smes/:id/submit` | Submit for review (owner) |
+| GET / POST / PATCH / DELETE | `/smes/:id/users[/:userId]` | Team: list, invite by mobile with a role, change role, remove |
 | POST | `/auth/step-up/start`, `/auth/step-up/verify` | Customer second sign-in step: SMS code + location or selfie (FRA Decision 140) |
 | GET | `/me/sign-ins` | My recent sign-ins (time, method, factors, network, location) |
 | POST | `/smes/:id/payout-account` | Staff propose a new payout account (needs a second person) |

@@ -21,7 +21,7 @@ export async function seedDemo(deps: Deps): Promise<{ smeId: string }> {
 
   const smeId = deps.store.newId();
   const sme = await deps.store.smes.put({
-    id: smeId, ...DEMO.sme, etaOnboardedOn: addDays(today, -900), iscoreScore: 650, kycStatus: 'verified',
+    id: smeId, ...DEMO.sme, status: 'active', etaOnboardedOn: addDays(today, -900), iscoreScore: 650, kycStatus: 'verified',
     payoutIban: makeEgyptianIban('0019000500000000263180002'),
     etaCredentials: { clientId: 'demo', clientSecret: 'demo' }, createdAt: new Date().toISOString(),
   });

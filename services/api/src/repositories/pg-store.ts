@@ -2,8 +2,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import type {
-  Approval, AuditEntry, Counterparty, CreditAssessment, FactoringRequest, Id, Invoice, SignInEvent, Sme,
-  SmeSupplier, SupplierPayment,
+  Approval, AuditEntry, CompanyUser, Counterparty, CreditAssessment, FactoringRequest, Id, IdentityCheck, Invoice,
+  PayoutVerification, SignInEvent, Sme, SmeDocument, SmeOwner, SmeSupplier, SupplierPayment,
 } from '../domain/types.js';
 import type { FieldCipher } from '../lib/secrets.js';
 import { auditHash, GENESIS, type Store } from './store.js';
@@ -57,21 +57,142 @@ export class PgStore implements Store {
     commercialRegistryNo: opt(r.commercial_registry_no), etaOnboardedOn: opt(r.eta_onboarded_on),
     iscoreScore: opt(r.iscore_score), kycStatus: r.kyc_status, payoutIban: opt(r.payout_iban),
     etaCredentials: r.eta_credentials_enc ? JSON.parse(this.cipher.decrypt(r.eta_credentials_enc)) : undefined,
+    status: r.status, sector: opt(r.sector), registeredAddress: opt(r.registered_address),
+    etaProfile: r.eta_turnover_12m_piastres === null ? undefined : {
+      turnover12mPiastres: r.eta_turnover_12m_piastres, monthsHistory: r.eta_months_history,
+      invoiceCount12m: r.eta_invoice_count_12m, proposedLimitPiastres: r.proposed_limit_piastres,
+    },
+    submittedAt: r.submitted_at ? iso(r.submitted_at) : undefined, decisionNote: opt(r.decision_note),
+    payoutBank: opt(r.payout_bank), payoutAccountHolder: opt(r.payout_account_holder),
     createdAt: iso(r.created_at),
   });
   smes = {
     get: async (id: Id) => { const [r] = await this.q('SELECT * FROM smes WHERE id = $1', [id]); return r && this.toSme(r); },
     byTaxNo: async (t: string) => { const [r] = await this.q('SELECT * FROM smes WHERE tax_registration_no = $1', [t]); return r && this.toSme(r); },
+    byStatus: async (st: Sme['status']) => (await this.q('SELECT * FROM smes WHERE status = $1 ORDER BY submitted_at NULLS LAST, created_at', [st])).map(this.toSme),
     all: async () => (await this.q('SELECT * FROM smes ORDER BY created_at')).map(this.toSme),
     put: async (s: Sme) => {
+      const e = s.etaProfile;
       await this.q(`INSERT INTO smes (id, legal_name, tax_registration_no, commercial_registry_no, eta_onboarded_on,
-          iscore_score, kyc_status, payout_iban, eta_credentials_enc, created_at)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+          iscore_score, kyc_status, payout_iban, eta_credentials_enc, created_at, status, sector, registered_address,
+          eta_turnover_12m_piastres, eta_months_history, eta_invoice_count_12m, proposed_limit_piastres, submitted_at,
+          decision_note, payout_bank, payout_account_holder)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
         ON CONFLICT (id) DO UPDATE SET legal_name=$2, tax_registration_no=$3, commercial_registry_no=$4, eta_onboarded_on=$5,
-          iscore_score=$6, kyc_status=$7, payout_iban=$8, eta_credentials_enc=$9`,
+          iscore_score=$6, kyc_status=$7, payout_iban=$8, eta_credentials_enc=$9, status=$11, sector=$12, registered_address=$13,
+          eta_turnover_12m_piastres=$14, eta_months_history=$15, eta_invoice_count_12m=$16, proposed_limit_piastres=$17,
+          submitted_at=$18, decision_note=$19, payout_bank=$20, payout_account_holder=$21`,
       [s.id, s.legalName, s.taxRegistrationNo, s.commercialRegistryNo ?? null, s.etaOnboardedOn ?? null, s.iscoreScore ?? null,
-        s.kycStatus, s.payoutIban ?? null, s.etaCredentials ? this.cipher.encrypt(JSON.stringify(s.etaCredentials)) : null, s.createdAt]);
+        s.kycStatus, s.payoutIban ?? null, s.etaCredentials ? this.cipher.encrypt(JSON.stringify(s.etaCredentials)) : null, s.createdAt,
+        s.status, s.sector ?? null, s.registeredAddress ?? null, e?.turnover12mPiastres ?? null, e?.monthsHistory ?? null,
+        e?.invoiceCount12m ?? null, e?.proposedLimitPiastres ?? null, s.submittedAt ?? null, s.decisionNote ?? null,
+        s.payoutBank ?? null, s.payoutAccountHolder ?? null]);
       return s;
+    },
+  };
+
+  // --- Company users -----------------------------------------------------------------
+  private toCu = (r: Row): CompanyUser => ({
+    id: r.id, smeId: r.sme_id, subject: opt(r.subject), phone: r.phone, fullName: r.full_name, email: opt(r.email),
+    role: r.role, status: r.status, invitedBy: opt(r.invited_by), createdAt: iso(r.created_at), updatedAt: iso(r.updated_at),
+  });
+  companyUsers = {
+    get: async (id: Id) => { const [r] = await this.q('SELECT * FROM company_users WHERE id = $1', [id]); return r && this.toCu(r); },
+    bySme: async (smeId: Id) => (await this.q('SELECT * FROM company_users WHERE sme_id = $1 ORDER BY created_at', [smeId])).map(this.toCu),
+    bySubject: async (sub: string) => (await this.q(`SELECT * FROM company_users WHERE subject = $1 AND status <> 'removed'`, [sub])).map(this.toCu),
+    invitedByPhone: async (phone: string) => (await this.q(`SELECT * FROM company_users WHERE phone = $1 AND status = 'invited'`, [phone])).map(this.toCu),
+    all: async () => (await this.q('SELECT * FROM company_users ORDER BY created_at')).map(this.toCu),
+    put: async (u: CompanyUser) => {
+      await this.q(`INSERT INTO company_users (id, sme_id, subject, phone, full_name, email, role, status, invited_by, created_at, updated_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+        ON CONFLICT (id) DO UPDATE SET subject=$3, phone=$4, full_name=$5, email=$6, role=$7, status=$8, updated_at=$11`,
+      [u.id, u.smeId, u.subject ?? null, u.phone, u.fullName, u.email ?? null, u.role, u.status, u.invitedBy ?? null, u.createdAt, u.updatedAt]);
+      return u;
+    },
+  };
+
+  // --- KYC documents ------------------------------------------------------------------
+  private toDoc = (r: Row): SmeDocument => ({
+    id: r.id, smeId: r.sme_id, docType: r.doc_type, fileName: r.file_name, contentType: r.content_type, sizeBytes: r.size_bytes,
+    sha256: r.sha256, storageKey: r.storage_key, issuedOn: opt(r.issued_on), uploadedBy: r.uploaded_by,
+    uploadedAt: iso(r.uploaded_at), superseded: r.superseded,
+  });
+  documents = {
+    get: async (id: Id) => { const [r] = await this.q('SELECT * FROM sme_documents WHERE id = $1', [id]); return r && this.toDoc(r); },
+    bySme: async (smeId: Id) => (await this.q('SELECT * FROM sme_documents WHERE sme_id = $1 ORDER BY uploaded_at DESC', [smeId])).map(this.toDoc),
+    all: async () => (await this.q('SELECT * FROM sme_documents ORDER BY uploaded_at')).map(this.toDoc),
+    put: async (d: SmeDocument) => {
+      await this.q(`INSERT INTO sme_documents (id, sme_id, doc_type, file_name, content_type, size_bytes, sha256, storage_key,
+          issued_on, uploaded_by, uploaded_at, superseded)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT (id) DO UPDATE SET superseded=$12`,
+      [d.id, d.smeId, d.docType, d.fileName, d.contentType, d.sizeBytes, d.sha256, d.storageKey, d.issuedOn ?? null,
+        d.uploadedBy, d.uploadedAt, d.superseded]);
+      return d;
+    },
+  };
+
+  // --- Owners and controllers -----------------------------------------------------------
+  private toOwner = (r: Row): SmeOwner => ({
+    id: r.id, smeId: r.sme_id, fullName: r.full_name, nationality: r.nationality, idType: r.id_type, idNumberEnc: r.id_number_enc,
+    idLast4: r.id_last4, dateOfBirth: r.date_of_birth, shareBps: r.share_bps, roles: r.roles, pep: r.pep,
+    reviewStatus: r.review_status, createdAt: iso(r.created_at),
+  });
+  private putOwner = async (o: SmeOwner) => {
+    await this.q(`INSERT INTO sme_owners (id, sme_id, full_name, nationality, id_type, id_number_enc, id_last4, date_of_birth,
+        share_bps, roles, pep, review_status, created_at)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+      ON CONFLICT (id) DO UPDATE SET full_name=$3, nationality=$4, id_type=$5, id_number_enc=$6, id_last4=$7, date_of_birth=$8,
+        share_bps=$9, roles=$10, pep=$11, review_status=$12`,
+    [o.id, o.smeId, o.fullName, o.nationality, o.idType, o.idNumberEnc, o.idLast4, o.dateOfBirth, o.shareBps, o.roles, o.pep,
+      o.reviewStatus, o.createdAt]);
+    return o;
+  };
+  owners = {
+    get: async (id: Id) => { const [r] = await this.q('SELECT * FROM sme_owners WHERE id = $1', [id]); return r && this.toOwner(r); },
+    bySme: async (smeId: Id) => (await this.q('SELECT * FROM sme_owners WHERE sme_id = $1 ORDER BY created_at, full_name', [smeId])).map(this.toOwner),
+    put: this.putOwner,
+    replaceForSme: (smeId: Id, owners: SmeOwner[]) => this.transaction(async () => {
+      await this.q('DELETE FROM sme_owners WHERE sme_id = $1', [smeId]);
+      for (const o of owners) await this.putOwner(o);
+    }),
+  };
+
+  // --- Identity checks ---------------------------------------------------------------------
+  private toIdc = (r: Row): IdentityCheck => ({
+    id: r.id, smeId: r.sme_id, subject: r.subject, fullName: r.full_name, nationalIdLast4: r.national_id_last4,
+    dateOfBirth: r.date_of_birth, status: r.status, reason: opt(r.reason), providerRef: opt(r.provider_ref), createdAt: iso(r.created_at),
+  });
+  identityChecks = {
+    get: async (id: Id) => { const [r] = await this.q('SELECT * FROM identity_checks WHERE id = $1', [id]); return r && this.toIdc(r); },
+    bySme: async (smeId: Id) => (await this.q('SELECT * FROM identity_checks WHERE sme_id = $1 ORDER BY created_at DESC', [smeId])).map(this.toIdc),
+    all: async () => (await this.q('SELECT * FROM identity_checks ORDER BY created_at')).map(this.toIdc),
+    put: async (c: IdentityCheck) => {
+      await this.q(`INSERT INTO identity_checks (id, sme_id, subject, full_name, national_id_last4, date_of_birth, status, reason, provider_ref, created_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (id) DO UPDATE SET status=$7, reason=$8, provider_ref=$9`,
+      [c.id, c.smeId, c.subject, c.fullName, c.nationalIdLast4, c.dateOfBirth, c.status, c.reason ?? null, c.providerRef ?? null, c.createdAt]);
+      return c;
+    },
+  };
+
+  // --- Payout-account test transfers ------------------------------------------------------------
+  private toPv = (r: Row): PayoutVerification => ({
+    id: r.id, smeId: r.sme_id, iban: r.iban, code: r.code, amountHash: r.amount_hash, amountEnc: r.amount_enc, status: r.status,
+    attempts: r.attempts, providerRef: opt(r.provider_ref), sentAt: r.sent_at ? iso(r.sent_at) : undefined,
+    expiresAt: r.expires_at ? iso(r.expires_at) : undefined, createdAt: iso(r.created_at),
+  });
+  payoutVerifications = {
+    get: async (id: Id) => { const [r] = await this.q('SELECT * FROM payout_verifications WHERE id = $1', [id]); return r && this.toPv(r); },
+    bySme: async (smeId: Id) => (await this.q('SELECT * FROM payout_verifications WHERE sme_id = $1 ORDER BY created_at DESC', [smeId])).map(this.toPv),
+    byStatus: async (st: PayoutVerification['status']) => (await this.q('SELECT * FROM payout_verifications WHERE status = $1 ORDER BY created_at', [st])).map(this.toPv),
+    all: async () => (await this.q('SELECT * FROM payout_verifications ORDER BY created_at')).map(this.toPv),
+    put: async (v: PayoutVerification) => {
+      await this.q(`INSERT INTO payout_verifications (id, sme_id, iban, code, amount_hash, amount_enc, status, attempts, provider_ref,
+          sent_at, expires_at, created_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+        ON CONFLICT (id) DO UPDATE SET status=$7, attempts=$8, provider_ref=$9, sent_at=$10, expires_at=$11`,
+      [v.id, v.smeId, v.iban, v.code, v.amountHash, v.amountEnc, v.status, v.attempts, v.providerRef ?? null,
+        v.sentAt ?? null, v.expiresAt ?? null, v.createdAt]);
+      return v;
     },
   };
 

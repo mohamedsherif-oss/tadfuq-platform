@@ -2,10 +2,21 @@ import type { Grade } from '../config/index.js';
 
 export type Id = string;
 
+export type SmeStatus = 'draft' | 'in_review' | 'active' | 'declined' | 'suspended';
+
 export interface Sme {
   id: Id;
   legalName: string;
   taxRegistrationNo: string;
+  status: SmeStatus;
+  sector?: string;
+  registeredAddress?: string;
+  /** What the ETA link found when the company applied. */
+  etaProfile?: { turnover12mPiastres: number; monthsHistory: number; invoiceCount12m: number; proposedLimitPiastres: number };
+  submittedAt?: string;
+  decisionNote?: string;
+  payoutBank?: string;
+  payoutAccountHolder?: string;
   commercialRegistryNo?: string;
   etaOnboardedOn?: string;          // YYYY-MM-DD
   iscoreScore?: number;             // optional iScore SME score
@@ -175,4 +186,84 @@ export interface SignInEvent {
   ip?: string;
   userAgent?: string;
   location?: { lat: number; lon: number; accuracyM?: number };
+}
+
+export type CompanyRole = 'owner' | 'signatory' | 'finance_manager' | 'viewer';
+
+/** A person who uses a company's account, with their role in that company. */
+export interface CompanyUser {
+  id: Id;
+  smeId: Id;
+  subject?: string;                 // Keycloak user id, once they have signed up
+  phone: string;                    // E.164
+  fullName: string;
+  email?: string;
+  role: CompanyRole;
+  status: 'invited' | 'active' | 'removed';
+  invitedBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type DocumentType = 'commercial_register' | 'tax_card' | 'signatory_national_id' | 'bank_letter' | 'other';
+
+export interface SmeDocument {
+  id: Id;
+  smeId: Id;
+  docType: DocumentType;
+  fileName: string;
+  contentType: 'application/pdf' | 'image/jpeg' | 'image/png';
+  sizeBytes: number;
+  sha256: string;
+  storageKey: string;
+  issuedOn?: string;
+  uploadedBy: string;
+  uploadedAt: string;
+  superseded: boolean;
+}
+
+export type OwnerRole = 'shareholder' | 'director' | 'manager' | 'signatory';
+
+export interface SmeOwner {
+  id: Id;
+  smeId: Id;
+  fullName: string;
+  nationality: string;              // ISO 3166 alpha-2
+  idType: 'national_id' | 'passport';
+  idNumberEnc: string;              // encrypted; never returned
+  idLast4: string;
+  dateOfBirth: string;
+  shareBps: number;                 // 10000 = 100%
+  roles: OwnerRole[];
+  pep: boolean;
+  reviewStatus: 'pending' | 'verified' | 'rejected';
+  createdAt: string;
+}
+
+export interface IdentityCheck {
+  id: Id;
+  smeId: Id;
+  subject: string;
+  fullName: string;
+  nationalIdLast4: string;
+  dateOfBirth: string;
+  status: 'verified' | 'checking' | 'not_verified';
+  reason?: string;
+  providerRef?: string;
+  createdAt: string;
+}
+
+export interface PayoutVerification {
+  id: Id;
+  smeId: Id;
+  iban: string;
+  code: string;                     // LFV-XXXXXX
+  amountHash: string;
+  amountEnc: string;
+  status: 'pending_send' | 'sent' | 'verified' | 'failed' | 'cancelled';
+  attempts: number;
+  providerRef?: string;
+  sentAt?: string;
+  expiresAt?: string;
+  createdAt: string;
 }

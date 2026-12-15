@@ -191,7 +191,7 @@ describe('background jobs', () => {
 });
 
 describe('Keycloak tokens', () => {
-  it('accepts a token signed by the realm key and maps roles, companies and factors', async () => {
+  it('accepts a token signed by the realm key; roles per company come from Tadfuq records', async () => {
     const { privateKey, publicKey } = await generateKeyPair('RS256');
     const jwk = { ...(await exportJWK(publicKey)), kid: 'k1', alg: 'RS256', use: 'sig' };
     const idp = Fastify();
@@ -206,9 +206,14 @@ describe('Keycloak tokens', () => {
       .setProtectedHeader({ alg: 'RS256', kid: 'k1' }).setIssuer(`${base}/realms/${realm}`).setAudience('tadfuq-api')
       .setSubject('user-1').setIssuedAt().setExpirationTime('5m').sign(key);
 
-    const passkey = await token('tadfuq-customers', { realm_access: { roles: ['owner', 'offline_access'] }, tadfuq_companies: [smeId], amr: ['pwd', 'webauthn'], sid: 's1' });
+    // Company access and roles come from Tadfuq's records, not from the token.
+    const now = new Date().toISOString();
+    await deps.store.companyUsers.put({ id: deps.store.newId(), smeId, subject: 'user-1', phone: '+201001234567', fullName: 'Owner',
+      role: 'owner', status: 'active', createdAt: now, updatedAt: now });
+    const passkey = await token('tadfuq-customers', { realm_access: { roles: ['offline_access'] }, tadfuq_companies: ['ignored'], amr: ['pwd', 'webauthn'], sid: 's1' });
     const me = (await app.inject({ method: 'GET', url: '/me', headers: { authorization: `Bearer ${passkey}` } })).json();
-    expect(me).toMatchObject({ realm: 'customers', roles: ['owner'], companies: [smeId], secondFactor: true });
+    expect(me).toMatchObject({ realm: 'customers', secondFactor: true, companies: [{ smeId, roles: ['owner'], status: 'active' }] });
+    expect(me.companies[0].permissions).toContain('financing.sign');
     expect((await app.inject({ method: 'GET', url: `/smes/${smeId}/invoices`, headers: { authorization: `Bearer ${passkey}` } })).statusCode).toBe(200);
 
     const pwdOnly = await token('tadfuq-customers', { realm_access: { roles: ['owner'] }, tadfuq_companies: [smeId], amr: ['pwd'], sid: 's2' });

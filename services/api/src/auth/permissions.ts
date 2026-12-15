@@ -24,6 +24,14 @@ export const PERMISSIONS = {
   'company.onboard': { staff: ['admin', 'operations'], customer: ['owner'] },
   'company.manage_users': { staff: ['admin', 'operations'], customer: ['owner'] },
   'kyc.decide': { staff: ['admin', 'credit', 'head_of_credit'], customer: [] },
+  // Onboarding (step 4)
+  'applications.read': { staff: ALL_STAFF, customer: [] },
+  'onboarding.edit': { staff: [], customer: ['owner', 'finance_manager'] },
+  'onboarding.submit': { staff: [], customer: ['owner'] },
+  'identity.verify': { staff: [], customer: ['owner', 'signatory'] },
+  'documents.read': { staff: ['admin', 'credit', 'head_of_credit', 'compliance', 'operations'], customer: ['owner', 'signatory', 'finance_manager'] },
+  'payout_account.confirm': { staff: [], customer: ['owner', 'signatory', 'finance_manager'] },
+  'payout_verification.restart': { staff: ['admin', 'credit', 'head_of_credit'], customer: [] },
   // Credit: an officer proposes, the head of credit approves (two people, always)
   'credit.propose': { staff: ['admin', 'credit', 'head_of_credit'], customer: [] },
   'credit.approve': { staff: ['admin', 'head_of_credit'], customer: [] },

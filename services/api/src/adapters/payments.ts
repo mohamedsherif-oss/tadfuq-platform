@@ -9,7 +9,10 @@
 
 export interface TransferInstruction {
   reference: string;                 // our idempotency key
-  debit: { kind: 'tadfuq_credit_line'; lineId: string } | { kind: 'sme_account'; smeId: string };
+  debit:
+    | { kind: 'tadfuq_credit_line'; lineId: string }
+    | { kind: 'tadfuq_account'; account: 'operating' | 'collection' }
+    | { kind: 'sme_account'; smeId: string };
   creditIban: string;
   beneficiaryName: string;
   amountPiastres: number;

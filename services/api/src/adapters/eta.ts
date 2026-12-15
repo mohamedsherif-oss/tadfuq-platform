@@ -90,9 +90,15 @@ export class HttpEtaClient implements EtaClient {
 
 /** Deterministic fake ETA for development, demos and tests. */
 export class MockEtaClient implements EtaClient {
+  private byClient = new Map<string, EtaDocumentSummary[]>();
   constructor(private readonly docs: EtaDocumentSummary[] = []) {}
+  /** Documents returned for any credentials not registered below (the demo SME). */
   setDocuments(docs: EtaDocumentSummary[]) { this.docs.splice(0, this.docs.length, ...docs); }
-  async listDocuments(_creds: EtaCredentials, opts: { from: string; to: string }) {
-    return this.docs.filter((d) => d.dateTimeIssued.slice(0, 10) >= opts.from && d.dateTimeIssued.slice(0, 10) <= opts.to);
+  /** Documents for one taxpayer's credentials. Client id "invalid" fails the login. */
+  setTaxpayer(clientId: string, docs: EtaDocumentSummary[]) { this.byClient.set(clientId, docs); }
+  async listDocuments(creds: EtaCredentials, opts: { from: string; to: string }) {
+    if (creds.clientId === 'invalid') throw new Error('ETA login failed: HTTP 400');
+    const docs = this.byClient.get(creds.clientId) ?? this.docs;
+    return docs.filter((d) => d.dateTimeIssued.slice(0, 10) >= opts.from && d.dateTimeIssued.slice(0, 10) <= opts.to);
   }
 }

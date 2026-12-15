@@ -86,6 +86,12 @@ export class BuyerService {
         'We will not set off other amounts against assigned invoices, and will tell Tadfuq at once of any credit note or dispute.',
         'Tadfuq may keep and use our data for these purposes, in Egypt, under Law 151 of 2020.',
       ],
+      undertakingsAr: [
+        'عن كل فاتورة تخطرنا تدفق بأنها محالة إليها، ندفع لتدفق وحدها، على الحساب أدناه، بالكامل وفي تاريخ الاستحقاق.',
+        'لا نؤكد فاتورة إلا إذا تم تسليم البضائع أو الخدمات وقبولها ولا يوجد لدينا نزاع أو مطالبة بشأنها.',
+        'لا نجري مقاصة لأي مبالغ أخرى مقابل الفواتير المحالة، ونخطر تدفق فورًا بأي إشعار دائن أو نزاع.',
+        'يجوز لتدفق الاحتفاظ ببياناتنا واستخدامها لهذه الأغراض، داخل مصر، وفقًا للقانون رقم 151 لسنة 2020.',
+      ],
       payTo: { bank: a.bank, iban: a.iban, accountName: a.name },
     };
     return { terms, hash: createHash('sha256').update(JSON.stringify(canonical(terms))).digest('hex') };

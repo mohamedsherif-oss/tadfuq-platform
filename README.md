@@ -69,6 +69,8 @@ On startup the API logs the demo SME's id. Then:
    - `POST /smes/{smeId}/supplier-payments` sets up a payment from the SME's own account (`own_funds`). Supplier finance is off until Release 3.
    - `POST /supplier-payments/{id}/approve` approves it: never by the person who made it, and two approvers at EGP 100k or more. It goes to the bank on its date.
 
+**Web apps.** `web/` holds the customer portal (:5173) and the back office (:5174), in English and Arabic; see `web/README.md`.
+
 **Signing in.** In production every call carries a Keycloak bearer token (realms in `infra/keycloak/realms`). In development (`AUTH_MODE=dev`) send headers instead:
 
 - `x-actor`: who you are; it becomes the actor in the audit log (`GET /audit`, `GET /audit/verify`)

@@ -1,0 +1,93 @@
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { NavLink } from 'react-router';
+import { Api, ApiContext, ApiError } from './api';
+import { authMode, devAuth, devPersona, keycloakAuth, setDevPersona, type Auth, type DevPersona } from './auth';
+import { LanguageToggle, useI18n, type Key } from './i18n';
+import { Button, ErrorBanner, Loading } from './ui';
+
+/** Signs in (Keycloak, or a demo persona in development) and provides the API client. */
+export function AuthGate({ realm, children }: { realm: 'customers' | 'staff'; children: (auth: Auth, api: Api) => ReactNode }) {
+  const [auth, setAuth] = useState<Auth>();
+  const [error, setError] = useState<Error>();
+  const [tick, setTick] = useState(0);
+  const api = useMemo(() => (auth ? new Api(auth) : undefined), [auth]);
+  useEffect(() => {
+    if (authMode() === 'keycloak') { keycloakAuth(realm).then(setAuth, setError); return; }
+    const p = devPersona(realm);
+    setAuth(p ? devAuth(realm, p, () => { setAuth(undefined); setTick((x) => x + 1); }) : undefined);
+  }, [realm, tick]);
+  if (error) return <Centered><ErrorBanner error={error} /></Centered>;
+  if (!auth || !api) return authMode() === 'dev' ? <DevSignIn realm={realm} onPick={(p) => { setDevPersona(realm, p); setTick((x) => x + 1); }} /> : <Centered><Loading /></Centered>;
+  return <ApiContext.Provider value={api}>{children(auth, api)}</ApiContext.Provider>;
+}
+
+function DevSignIn({ realm, onPick }: { realm: 'customers' | 'staff'; onPick: (p: DevPersona) => void }) {
+  const { t } = useI18n();
+  const [list, setList] = useState<DevPersona[]>();
+  const [error, setError] = useState<Error>();
+  useEffect(() => {
+    fetch('/api/dev/personas').then(async (r) => {
+      if (!r.ok) throw new ApiError(r.status, 'error', t('dev.unavailable'));
+      const d = await r.json() as { customers: Record<string, DevPersona>; staff: DevPersona[] };
+      setList(realm === 'staff' ? d.staff : Object.values(d.customers));
+    }).catch(setError);
+  }, [realm, t]);
+  return (
+    <Centered>
+      <div className="card signin">
+        <div className="brand big"><Logo /> <span>{t('app.name')}</span></div>
+        <h1>{t(realm === 'staff' ? 'dev.titleStaff' : 'dev.title')}</h1>
+        <p className="muted">{t('dev.explain')}</p>
+        <ErrorBanner error={error} />
+        {!list && !error && <Loading />}
+        <div className="persona-list">
+          {list?.map((p) => (
+            <Button key={p.subject} variant="secondary" onClick={() => onPick(p)}>{p.name}{p.roles ? ` · ${p.roles.join(', ')}` : ''}</Button>
+          ))}
+        </div>
+        <div className="actions"><LanguageToggle /></div>
+      </div>
+    </Centered>
+  );
+}
+
+export function Centered({ children }: { children: ReactNode }) {
+  return <div className="centered">{children}</div>;
+}
+
+export function Logo() {
+  return (
+    <svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true">
+      <rect width="32" height="32" rx="8" fill="var(--brand)" />
+      <path d="M6 20c4-8 8 4 12-4s6-2 8-4" stroke="#fff" strokeWidth="3" fill="none" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export interface NavItem { to: string; label: Key; end?: boolean }
+
+export function Layout({ nav, switcher, user, onSignOut, children, area }: {
+  nav: NavItem[]; switcher?: ReactNode; user?: string; onSignOut: () => void; children: ReactNode; area: Key;
+}) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="layout">
+      <header className="topbar">
+        <button className="btn ghost menu" aria-label={t('nav.menu')} aria-expanded={open} onClick={() => setOpen(!open)}>☰</button>
+        <div className="brand"><Logo /> <span>{t('app.name')}</span> <small className="muted">{t(area)}</small></div>
+        <div className="grow" />
+        {switcher}
+        <LanguageToggle />
+        {user && <span className="user muted">{user}</span>}
+        <Button variant="ghost" onClick={onSignOut}>{t('nav.signOut')}</Button>
+      </header>
+      <div className="body">
+        <nav className={open ? 'side open' : 'side'} aria-label={t('nav.main')} onClick={() => setOpen(false)}>
+          {nav.map((n) => <NavLink key={n.to} to={n.to} end={n.end}>{t(n.label)}</NavLink>)}
+        </nav>
+        <main>{children}</main>
+      </div>
+    </div>
+  );
+}

@@ -29,6 +29,7 @@ import { OnboardingService, type OwnerInput } from './modules/onboarding/onboard
 import { BuyerService } from './modules/buyers/buyer-service.js';
 import { CashflowService } from './modules/cashflow/cashflow-service.js';
 import { AccountingService } from './modules/accounting/accounting-service.js';
+import { PERSONAS, STAFF_PERSONAS } from './dev-personas.js';
 import { AmlService } from './modules/compliance/aml-service.js';
 import { assertCategory, COMPLAINT_CATEGORIES, ComplaintsService } from './modules/compliance/complaints-service.js';
 import { assertCustomer, PrivacyService } from './modules/compliance/privacy-service.js';
@@ -1107,6 +1108,22 @@ export function buildApp(deps: Deps): FastifyInstance {
     return reply.status(202).send(await privacy.proposeVendor(p, b));
   });
   app.get('/compliance/data-residency', async (req) => { authorize(req, 'outsourcing.read'); return privacy.residency(); });
+
+  // --- Development only: personas and the mock inbox, so the web apps can be tried without Keycloak or a phone ---
+  if (deps.config.auth.mode === 'dev' && deps.config.env !== 'production') {
+    app.get('/dev/personas', { config: { public: true } }, async () => {
+      const [sme] = await deps.store.smes.byStatus('active');
+      const buyers = (await deps.store.counterparties.all()).filter((c) => c.buyerPortalStatus && c.buyerPortalStatus !== 'not_registered');
+      const [bank] = await deps.store.banks.all();
+      return { smeId: sme?.id, smeName: sme?.legalName, buyerId: buyers[0]?.id, bankId: bank?.id, customers: PERSONAS, staff: STAFF_PERSONAS };
+    });
+    /** What the mock SMS and e-signature providers would have sent to this phone. */
+    app.get('/dev/inbox', { config: { public: true } }, async (req) => {
+      const { phone } = z.object({ phone: z.string() }).parse(req.query);
+      const sms = (deps.sms as { sent?: { to: string; text: string }[] }).sent ?? [];
+      return { messages: sms.filter((m) => m.to === phone).slice(-10).reverse(), signingCode: (deps.esign as { lastCode?: string }).lastCode };
+    });
+  }
 
   // --- Audit (the digital record) ---------------------------------------------------------------
   app.get('/audit', async (req) => { authorize(req, 'audit.read'); return deps.store.audit.all(); });

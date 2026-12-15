@@ -1,5 +1,6 @@
 import { buildApp } from './app.js';
 import { createDeps } from './deps.js';
+import { seedDevPersonas } from './dev-personas.js';
 import { seedDemo } from './seed.js';
 
 const deps = await createDeps();
@@ -7,6 +8,7 @@ const app = buildApp(deps);
 
 if (deps.config.env !== 'production' && deps.config.eta.mode === 'mock' && process.env.SEED_DEMO !== 'false') {
   const { smeId } = await seedDemo(deps);
+  if (deps.config.auth.mode === 'dev') await seedDevPersonas(deps, smeId);
   app.log.info({ smeId }, 'Demo SME loaded: try GET /smes/%s/invoices', smeId);
 }
 

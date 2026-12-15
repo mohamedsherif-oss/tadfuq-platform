@@ -26,6 +26,8 @@ services/api/       TypeScript, Node 22, Fastify 5, Zod. Domain logic and HTTP A
   src/jobs/         background jobs; src/worker.ts runs them on BullMQ
   src/db/migrate.ts applies db/migrations in order, refuses edited migrations
   test/             vitest: unit, API flows, platform (auth, idempotency, Fineract), PostgreSQL guarantees
+web/               React + Vite + TypeScript: portal (SME, Buyer, Partner Bank; customers realm, :5173) and backoffice (staff realm, :5174),
+                    EN/AR with RTL, shared i18n/API/UI in src/shared; see web/README.md
 services/forecast/  Python, FastAPI, NumPy. Monte Carlo cash-flow forecast (model "mc-delay-v0.1")
 db/migrations/      PostgreSQL schema (001_init, 002_foundation, 003_onboarding, 004_credit, 005_factoring_core, 006_buyer_portal, 007_funding, 008_payments_cashflow, 009_accounting, 010_compliance). Never edit one that has run: add a new file
 infra/keycloak/     the two realms (tadfuq-customers, tadfuq-staff), imported on start
@@ -38,13 +40,14 @@ docs/               CONTEXT.md (background and decisions)
 
 ```bash
 cd services/api && npm install && npm run dev      # seeds demo SME "Nile Snacks Co."; in-memory unless DATABASE_URL is set
-cd services/api && npm test && npm run typecheck   # 116 tests, in-memory (PostgreSQL- and Keycloak-only ones skip)
+cd services/api && npm test && npm run typecheck   # 117 tests, in-memory (PostgreSQL- and Keycloak-only ones skip)
 TEST_KEYCLOAK_URL=http://localhost:8080 npm test   # adds the live Keycloak directory test
 cd services/api && npm run test:pg                 # same tests on PostgreSQL + Redis (local servers)
 cd services/api && npm run migrate                 # apply migrations to DATABASE_URL
 cd services/api && npm run worker                  # background jobs (needs REDIS_URL)
 cd services/forecast && pip install -r requirements-dev.txt && pytest   # 5 tests
 uvicorn app.main:app --port 8000                   # from services/forecast
+cd web && npm install && npm run dev:portal         # :5173 (and dev:backoffice on :5174); npm test; npm run build
 docker compose up --build                          # API :3000, worker, forecast :8000, Postgres, Redis, Keycloak :8080, Fineract :8443
 ```
 
@@ -75,7 +78,8 @@ Run the tests (in-memory and `test:pg`) and the typecheck before every commit. A
 - **Explainable credit.** Every assessment stores its score breakdown, grade, reasons and the credit-policy version used.
 - **Data stays in Egypt** (FRA Decree 139). No SaaS or service that stores customer data outside Egypt. Production target: Huawei Cloud Cairo.
 - **No crypto, stablecoins or public chains** (CBE Law 194/2020, Art. 206).
-- Arabic and English everywhere user-facing; right-to-left layouts must work.
+- Arabic and English everywhere user-facing; right-to-left layouts must work. Web strings live only in `web/src/shared/locales` (ar.ts is typed against en.ts); CSS uses logical properties only. Customer-facing API text (SMS, terms, notices) carries both languages.
+- **The web apps hold no business rules**: they show what `/me` permissions allow and the API decides. Dev personas (`/dev/personas`, `/dev/inbox`) exist only with `AUTH_MODE=dev` outside production.
 
 ## Credit policy defaults (src/config/index.ts)
 
@@ -106,6 +110,7 @@ These are planning assumptions; the head of credit will own them.
 ## Where things stand and what's next
 
 Done: starter codebase, clickable demo, demo video, design docs (links in `docs/CONTEXT.md`).
+Done 15 Dec 2026, step 12 (front ends): `web/` with two apps. Portal: workspace switcher from `/me`, FRA 140 second step (SMS code + location), SME Portal (overview with facility, owed, next gap and forecast chart; invoices with ETA sync, selection, route choice, offer with terms and per-invoice grade/rate, e-signing with code; financing with statement; pay suppliers with payables, payments approve/cancel, suppliers add/change account/confirm, debit mandate sign/revoke; cash flow settings, what-if run, gaps and financeable invoices; fee tax invoices PDF; complaints with reopen; team invites; my account with consents, data requests and export, sign-ins), Buyer Portal (terms EN/AR e-signed, confirm/dispute, what to pay and where), Partner Bank Portal (line metrics, covenants, tests, tape CSV, hold/release). Back office: approvals queue (own proposals marked), applications and reviews due, payout batches with unfunded list, collections CSV import and manual match proposals, funding lines and concentrations, accounting (trial balance EN/AR, journals, reconciliations, post/reconcile/fee invoices), compliance (alerts, cases and STR, complaints handling, reports, data requests, breaches, vendors and residency), digital record. Dev personas seeded by `seedDevPersonas` in `npm run dev`. Tests: 12 web tests (i18n parity and coverage, RTL, formats, API client, offer-to-signature flow, second step, Arabic, refusal message, back-office roles and approvals). CI job `web`. Buyer terms now carry Arabic undertakings. Not yet in the UI: onboarding application screens (API ready), credit review workbench, funding-line set-up forms, bank and buyer user admin.
 Done 15 Dec 2026, step 11 (compliance): AML/CFT (risk rating with factors: higher-risk sector, PEP owner, foreign owner, no controlling owner, short e-invoicing history, open case or STR; sanctions screening of companies and owners on each rating and daily; status ok / edd_required / frozen / prohibited; EDD, freeze and unfreeze by two people; holds wired into offers, payout allocation and supplier payments with a neutral customer message; transaction monitoring rules third-party payer, large overpayment, quick repayment, large and repeated unidentified receipts, each alert raised once; cases from alerts, notes, close, STR proposed and approved by two with optional freeze, EMLCU reference), complaints (categories, CMP- reference, SMS acknowledgement EN/AR, internal notes vs customer replies, resolve with outcome and remedy, reopen within 30 days to level 2, close, overdue flag, register and stats), regulatory reports (FRA portfolio monthly, complaints and AML summaries quarterly, outsourcing register; draft → maker-checker → frozen with hash → submitted with reference; CSV; drafted on the 1st by `compliance.reports`), data protection (consent history with privacy-notice version, data subject requests with 30-day deadline, access export download, erasure refused under retention or approved by two and anonymised, breach register with the 72-hour clock and PDPC reference, outsourcing register changes by two, data-residency check; demo vendors seeded). Daily `compliance.daily` (03:15). Thresholds, deadlines and sectors are placeholders for the MLRO and counsel.
 Done 15 Dec 2026, step 10 (accounting): Odoo adapter over JSON-RPC (journals idempotent by ref, balances, fee invoices with partner by tax number, ETA status, invoice PDF; decimal strings at the boundary only) and an in-memory mock, chart of accounts in config and `infra/odoo/chart-of-accounts.csv`, sub-ledger snapshot (payout, discount earned straight-line, fee and VAT, insurance premium, late interest, repayments, surplus to rebates payable, rebates paid, write-off with unearned discount released, recoveries, unmatched receipts to suspense, bank borrowings per funding line as analytic `FL-…`), daily delta journal with retry of failed postings, reconciliation (accounts vs Odoo, principal vs loan core `principalOutstanding`, unposted journals), trial balance EN/AR, fee invoices per payout (`FEE-TQ-…`, VAT split when `FEE_VAT_BPS` is set) followed to ETA valid, customer list and PDF download. Jobs `accounting.daily` (02:30) and `accounting.fee-invoices` (hourly).
 Done 15 Dec 2026, step 9 (supplier payments and cash flow): debit mandate (e-signed, bank adapter `registerMandate`/`revokeMandate`, daily limit, revoke sends approved payments back), suppliers list/remove, account changes confirmed by a second user (resets approvals), screening queue with two-person compliance decision (`aml.high_risk_decision`), payables with scheduled/open amounts, payment rules (≤ 90 days ahead, not above what is left on the invoice, daily limit, maker never approves, SP- reference, account fixed at final approval), cancel, scheduled release and status tracking (`supplier-payments.run`), invoice marked paid when covered, SMS to the company; cash-flow settings saved per SME, forecast from saved inputs or a what-if, inputs include scheduled supplier payments, payables less what is being paid, advances (payout, repayment on undisclosed, rebates on buyer-paid routes), stored forecasts with request hash, summary (lowest point, financeable amount, stale balance), financing candidates marked financeable, 503 when the forecast service is down, daily `cashflow.daily` with one bilingual SMS alert per new likely gap. IBANs masked in all responses.
@@ -117,7 +122,7 @@ Done 15 Dec 2026, step 4 (onboarding): sign-up by SMS code (account created in K
 Done 15 Dec 2026 (branch build/r0-foundation), build steps 0–3: PostgreSQL store and migrations, Redis (idempotency, locks, rate limits, BullMQ worker), Keycloak realms and token checks, roles and permissions, FRA 140 second step, maker-checker, hash-chained audit, Fineract adapter, CI.
 
 Build plan (one step at a time, tests and a commit at the end of each):
-12. Front ends (EN/AR). 13. Deployment on Huawei Cloud Cairo.
+13. Deployment on Huawei Cloud Cairo.
 
 Still open in steps 0–3: a Keycloak browser flow that sets amr for passkeys (until then customers use the API second step); Fineract set-up script not yet run against a live Fineract.
 

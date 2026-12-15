@@ -116,11 +116,38 @@ export async function checkFundingLines(deps: Deps) {
   return new FundingService({ store: deps.store, approvals, ops, sms: deps.sms, email: deps.email, policy: deps.config.credit, today: deps.today }).checkLines();
 }
 
+async function paymentServices(deps: Deps) {
+  const { ApprovalService } = await import('../modules/approvals/approval-service.js');
+  const { OperationsService } = await import('../modules/factoring/operations-service.js');
+  const { SupplierPaymentService } = await import('../modules/payments/supplier-payment-service.js');
+  const { CashflowService } = await import('../modules/cashflow/cashflow-service.js');
+  const approvals = new ApprovalService(deps.store);
+  const ops = new OperationsService({
+    store: deps.store, approvals, loanCore: deps.loanCore, payments: deps.payments, registry: deps.registry, insurer: deps.insurer,
+    policy: deps.config.credit, creditLineId: 'BANK-LINE-1', collectionAccount: 'TADFUQ-COLLECTION-1', today: deps.today, notify: async () => {},
+  });
+  const supplier = new SupplierPaymentService({
+    store: deps.store, payments: deps.payments, screening: deps.screening, registry: deps.registry, loanCore: deps.loanCore, esign: deps.esign,
+    sms: deps.sms, approvals, invoices: new InvoiceService(deps.store, deps.eta), credit: deps.config.credit, policy: deps.config.payments,
+    creditLineId: 'BANK-LINE-1', today: deps.today,
+  });
+  const cashflow = new CashflowService({ store: deps.store, client: deps.forecast, sms: deps.sms, policy: deps.config.cashflow, positionOf: (r) => ops.positionOf(r), today: deps.today });
+  return { supplier, cashflow };
+}
+
+/** Sends approved supplier payments whose date has come and follows sent ones until paid or failed. */
+export async function runSupplierPayments(deps: Deps) { return (await paymentServices(deps)).supplier.run(); }
+
+/** Re-forecasts every SME with saved inputs and sends alerts for new likely gaps. */
+export async function cashflowDaily(deps: Deps) { return (await paymentServices(deps)).cashflow.dailyRun(); }
+
 export const JOBS = {
   'offers.expire': { every: '*/15 * * * *', run: (d: Deps) => expireOffers(d) },
   'eta.sync-all': { every: '30 1 * * *', run: (d: Deps) => syncAllEta(d) },
   'factoring.daily': { every: '30 6 * * *', run: (d: Deps) => factoringDailyRun(d) },                         // 06:30 Cairo, after the ETA sync
   'funding.line-checks': { every: '45 6 * * *', run: (d: Deps) => checkFundingLines(d) },                    // 06:45 Cairo, after the factoring run
+  'supplier-payments.run': { every: '*/20 7-18 * * 0-4', run: (d: Deps) => runSupplierPayments(d) },          // Cairo banking hours, Sun–Thu
+  'cashflow.daily': { every: '0 7 * * *', run: (d: Deps) => cashflowDaily(d) },                               // 07:00 Cairo, after the ETA sync and the factoring run
   'notices.send': { every: '15 * * * *', run: (d: Deps) => sendNotices(d) },                                  // hourly
   'credit.reviews-due': { every: '5 7 * * *', run: (d: Deps) => checkReviewsDue(d) },                          // 07:05 Cairo
   'payout-verifications.send': { every: '*/30 8-17 * * 0-4', run: (d: Deps) => sendPayoutVerifications(d) },   // Cairo banking hours, Sun–Thu   // 01:30 Cairo, after the ETA's daily cut

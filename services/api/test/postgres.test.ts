@@ -2,7 +2,8 @@ import pg from 'pg';
 import { describe, expect, it } from 'vitest';
 import { DEV_ONLY_KEY, FieldCipher } from '../src/lib/secrets.js';
 import { PgStore } from '../src/repositories/pg-store.js';
-import { byInternalId, cust, freshPgUrl, payOutBatch, setup, signOffer } from './helpers.js';
+import { byInternalId, cust, freshPgUrl, payOutBatch, setup, signMandate, signOffer } from './helpers.js';
+import { makeEgyptianIban } from '../src/lib/iban.js';
 import { migrate } from '../src/db/migrate.js';
 
 // Database-level guarantees. Run with TEST_DATABASE_URL set (CI does).
@@ -19,6 +20,19 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('PostgreSQL guarantees', () => {
       VALUES (gen_random_uuid(), 'settings.change', 'settings', 'x', 'approved', 'same', now(), 'same')`)).rejects.toThrow(/four_eyes/);
     expect((await store.audit.verify()).intact).toBe(true);
     await db.end(); await store.close();
+  });
+
+  it('refuses a supplier payment approved by its maker, and a second active mandate', async () => {
+    const { app, deps, smeId } = await setup();
+    await signMandate(app, deps, smeId);
+    const s = (await app.inject({ method: 'POST', url: `/smes/${smeId}/suppliers`, headers: cust(smeId),
+      payload: { taxRegistrationNo: '400000001', legalName: 'Packaging Supplies (demo)', iban: makeEgyptianIban('0003000100000000123456789'), accountName: 'Packaging Supplies' } })).json();
+    const { payment } = (await app.inject({ method: 'POST', url: `/smes/${smeId}/supplier-payments`, headers: cust(smeId),
+      payload: { supplierId: s.id, amount: 1_000, scheduledFor: '2026-12-01', mode: 'own_funds' } })).json();
+    const p = (await deps.store.supplierPayments.get(payment.id))!;
+    await expect(deps.store.supplierPayments.put({ ...p, approvals: [{ approverId: p.createdBy!, at: new Date().toISOString() }] })).rejects.toThrow(/cannot approve/);
+    const [m] = await deps.store.mandates.bySme(smeId);
+    await expect(deps.store.mandates.put({ ...m, id: deps.store.newId() })).rejects.toThrow(/payment_mandates_one_active/);
   });
 
   it('rolls back every write in a failed transaction', async () => {

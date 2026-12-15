@@ -189,7 +189,14 @@ export interface SmeSupplier {
   accountName: string;
   verification: 'pending' | 'verified' | 'failed';
   screening: 'pending' | 'clear' | 'hit';
+  /** screening_review: a sanctions/AML hit waits for compliance (two people); blocked: confirmed hit. */
+  status: 'active' | 'screening_review' | 'blocked' | 'removed';
+  /** A new bank account waiting for a second company user to confirm it. */
+  pendingChange?: { iban: string; accountName: string; requestedBy: string; requestedAt: string; verification: 'verified' | 'failed' };
+  screeningReview?: { decision: 'clear' | 'block'; by: string; at: string; approvalId?: string };
+  addedBy?: string;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export type SupplierPaymentStatus =
@@ -208,7 +215,72 @@ export interface SupplierPayment {
   approvals: { approverId: string; at: string }[];
   providerRef?: string;
   financingRequestId?: Id;
+  /** The maker; never one of the approvers. */
+  createdBy?: string;
+  /** SP-XXXXXXXX, shown to the SME and sent to the bank. */
+  reference?: string;
+  mandateId?: Id;
+  /** The supplier account used, fixed when the last approval is given. */
+  payeeIban?: string;
+  submittedAt?: string;
+  paidAt?: string;
+  cancelledBy?: string;
+  cancelReason?: string;
+  failureReason?: string;
   createdAt: string;
+  updatedAt?: string;
+}
+
+/** The SME's authority for its own bank to execute Tadfuq-routed payments, up to a daily limit. */
+export interface PaymentMandate {
+  id: Id;
+  smeId: Id;
+  iban: string;
+  dailyLimitPiastres: number;
+  status: 'pending_signature' | 'active' | 'revoked' | 'replaced';
+  documentHash: string;
+  signSessionId?: string;
+  signatureRef?: string;
+  signedBy?: string;
+  signedAt?: string;
+  providerRef?: string;
+  revokedBy?: string;
+  revokedAt?: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface CashflowSettings {
+  smeId: Id;
+  openingBalancePiastres: number;
+  balanceAsOf: string;
+  minBufferPiastres: number;
+  horizonDays: number;
+  recurring: { name: string; amountPiastres: number; dayOfMonth: number }[];
+  alerts: boolean;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export interface StoredForecast {
+  id: Id;
+  smeId: Id;
+  asOf: string;
+  modelVersion: string;
+  requestHash: string;
+  result: unknown;
+  requestedBy: string;
+  createdAt: string;
+}
+
+export interface CashflowAlert {
+  id: Id;
+  smeId: Id;
+  gapStart: string;
+  shortfallPiastres: number;
+  probability: number;
+  forecastId: Id;
+  sentAt: string;
 }
 
 export interface AuditEntry {

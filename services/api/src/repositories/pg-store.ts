@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import type {
   Approval, AssignmentNotice, AuditEntry, BankTransaction, BankUser, BureauReport, BuyerUser, FundingLine, LineCheck, PartnerBank, CompanyUser, InvoiceConfirmation, LedgerEntry, PayoutBatch, Counterparty, CreditAssessment, CreditReview, FactoringRequest, Id, IdentityCheck, Invoice,
-  PayoutVerification, SignInEvent, Sme, SmeDocument, SmeOwner, SmeSupplier, SupplierPayment,
+  PayoutVerification, PaymentMandate, CashflowSettings, StoredForecast, CashflowAlert, SignInEvent, Sme, SmeDocument, SmeOwner, SmeSupplier, SupplierPayment,
 } from '../domain/types.js';
 import type { FieldCipher } from '../lib/secrets.js';
 import { auditHash, GENESIS, type Store } from './store.js';
@@ -332,17 +332,21 @@ export class PgStore implements Store {
   // --- Suppliers and supplier payments --------------------------------------------------------
   private toSup = (r: Row): SmeSupplier => ({
     id: r.id, smeId: r.sme_id, counterpartyId: r.counterparty_id, iban: r.iban, accountName: r.account_name,
-    verification: r.verification, screening: r.screening, createdAt: iso(r.created_at),
+    verification: r.verification, screening: r.screening, status: r.status, pendingChange: opt(r.pending_change),
+    screeningReview: opt(r.screening_review), addedBy: opt(r.added_by), createdAt: iso(r.created_at), updatedAt: iso(r.updated_at),
   });
   suppliers = {
     get: async (id: Id) => { const [r] = await this.q('SELECT * FROM sme_suppliers WHERE id = $1', [id]); return r && this.toSup(r); },
     bySme: async (smeId: Id) => (await this.q('SELECT * FROM sme_suppliers WHERE sme_id = $1 ORDER BY created_at', [smeId])).map(this.toSup),
     all: async () => (await this.q('SELECT * FROM sme_suppliers ORDER BY created_at')).map(this.toSup),
     put: async (s: SmeSupplier) => {
-      await this.q(`INSERT INTO sme_suppliers (id, sme_id, counterparty_id, iban, account_name, verification, screening, created_at)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-        ON CONFLICT (id) DO UPDATE SET iban=$4, account_name=$5, verification=$6, screening=$7`,
-      [s.id, s.smeId, s.counterpartyId, s.iban, s.accountName, s.verification, s.screening, s.createdAt]);
+      await this.q(`INSERT INTO sme_suppliers (id, sme_id, counterparty_id, iban, account_name, verification, screening, created_at,
+          status, pending_change, screening_review, added_by, updated_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,now())
+        ON CONFLICT (id) DO UPDATE SET iban=$4, account_name=$5, verification=$6, screening=$7, status=$9, pending_change=$10,
+          screening_review=$11, updated_at=now()`,
+      [s.id, s.smeId, s.counterpartyId, s.iban, s.accountName, s.verification, s.screening, s.createdAt,
+        s.status, s.pendingChange ? JSON.stringify(s.pendingChange) : null, s.screeningReview ? JSON.stringify(s.screeningReview) : null, s.addedBy ?? null]);
       return s;
     },
   };
@@ -356,24 +360,82 @@ export class PgStore implements Store {
     approvalsRequired: r.approvals_required,
     approvals: (r.approvals as { approverId: string; at: string }[]).map((a) => ({ approverId: a.approverId, at: new Date(a.at).toISOString() })),
     providerRef: opt(r.provider_ref), financingRequestId: opt(r.financing_request_id), createdAt: iso(r.created_at),
+    createdBy: opt(r.created_by), reference: opt(r.reference), mandateId: opt(r.mandate_id), payeeIban: opt(r.payee_iban),
+    submittedAt: r.submitted_at ? iso(r.submitted_at) : undefined, paidAt: opt(r.paid_at), cancelledBy: opt(r.cancelled_by),
+    cancelReason: opt(r.cancel_reason), failureReason: opt(r.failure_reason), updatedAt: iso(r.updated_at),
   });
   supplierPayments = {
     get: async (id: Id) => { const [r] = await this.q(`${this.SP_SELECT} WHERE sp.id = $1 GROUP BY sp.id`, [id]); return r && this.toSp(r); },
     bySme: async (smeId: Id) => (await this.q(`${this.SP_SELECT} WHERE sp.sme_id = $1 GROUP BY sp.id ORDER BY sp.created_at`, [smeId])).map(this.toSp),
     all: async () => (await this.q(`${this.SP_SELECT} GROUP BY sp.id ORDER BY sp.created_at`)).map(this.toSp),
+    byStatus: async (st: SupplierPayment['status'][]) => (await this.q(`${this.SP_SELECT} WHERE sp.status = ANY($1) GROUP BY sp.id ORDER BY sp.scheduled_for, sp.created_at`, [st])).map(this.toSp),
     put: (p: SupplierPayment) => this.transaction(async () => {
       await this.q(`INSERT INTO supplier_payments (id, sme_id, supplier_id, mode, amount_piastres, scheduled_for, eta_invoice_uuid,
-          status, approvals_required, provider_ref, financing_request_id, created_at)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-        ON CONFLICT (id) DO UPDATE SET status=$8, provider_ref=$10, financing_request_id=$11`,
+          status, approvals_required, provider_ref, financing_request_id, created_at, created_by, reference, mandate_id, payee_iban,
+          submitted_at, paid_at, cancelled_by, cancel_reason, failure_reason, updated_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,now())
+        ON CONFLICT (id) DO UPDATE SET status=$8, provider_ref=$10, financing_request_id=$11, mandate_id=$15, payee_iban=$16,
+          submitted_at=$17, paid_at=$18, cancelled_by=$19, cancel_reason=$20, failure_reason=$21, updated_at=now()`,
       [p.id, p.smeId, p.supplierId, p.mode, p.amountPiastres, p.scheduledFor, p.etaInvoiceUuid ?? null, p.status,
-        p.approvalsRequired, p.providerRef ?? null, p.financingRequestId ?? null, p.createdAt]);
+        p.approvalsRequired, p.providerRef ?? null, p.financingRequestId ?? null, p.createdAt, p.createdBy ?? null, p.reference ?? null,
+        p.mandateId ?? null, p.payeeIban ?? null, p.submittedAt ?? null, p.paidAt ?? null, p.cancelledBy ?? null, p.cancelReason ?? null, p.failureReason ?? null]);
+      // Approvals can be withdrawn (e.g. when the supplier's account changes): keep the table in step.
+      await this.q('DELETE FROM supplier_payment_approvals WHERE payment_id = $1 AND NOT (approver_id = ANY($2))', [p.id, p.approvals.map((a) => a.approverId)]);
       for (const a of p.approvals) {
         await this.q(`INSERT INTO supplier_payment_approvals (payment_id, approver_id, approved_at) VALUES ($1,$2,$3)
           ON CONFLICT DO NOTHING`, [p.id, a.approverId, a.at]);
       }
       return p;
     }),
+  };
+
+  // --- Payment mandates and cash flow (step 9) -------------------------------------------------------------
+  private toMandate = (r: Row): PaymentMandate => ({
+    id: r.id, smeId: r.sme_id, iban: r.iban, dailyLimitPiastres: Number(r.daily_limit_piastres), status: r.status, documentHash: r.document_hash,
+    signSessionId: opt(r.sign_session_id), signatureRef: opt(r.signature_ref), signedBy: opt(r.signed_by), signedAt: r.signed_at ? iso(r.signed_at) : undefined,
+    providerRef: opt(r.provider_ref), revokedBy: opt(r.revoked_by), revokedAt: r.revoked_at ? iso(r.revoked_at) : undefined, createdBy: r.created_by, createdAt: iso(r.created_at),
+  });
+  mandates = {
+    get: async (id: Id) => { const [r] = await this.q('SELECT * FROM payment_mandates WHERE id = $1', [id]); return r && this.toMandate(r); },
+    bySme: async (smeId: Id) => (await this.q('SELECT * FROM payment_mandates WHERE sme_id = $1 ORDER BY created_at', [smeId])).map(this.toMandate),
+    all: async () => (await this.q('SELECT * FROM payment_mandates ORDER BY created_at')).map(this.toMandate),
+    put: async (m: PaymentMandate) => {
+      await this.q(`INSERT INTO payment_mandates (id, sme_id, iban, daily_limit_piastres, status, document_hash, sign_session_id, signature_ref, signed_by,
+          signed_at, provider_ref, revoked_by, revoked_at, created_by, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+        ON CONFLICT (id) DO UPDATE SET status=$5, sign_session_id=$7, signature_ref=$8, signed_by=$9, signed_at=$10, provider_ref=$11, revoked_by=$12, revoked_at=$13`,
+      [m.id, m.smeId, m.iban, m.dailyLimitPiastres, m.status, m.documentHash, m.signSessionId ?? null, m.signatureRef ?? null, m.signedBy ?? null,
+        m.signedAt ?? null, m.providerRef ?? null, m.revokedBy ?? null, m.revokedAt ?? null, m.createdBy, m.createdAt]);
+      return m;
+    },
+  };
+
+  private toCfs = (r: Row): CashflowSettings => ({
+    smeId: r.sme_id, openingBalancePiastres: Number(r.opening_balance_piastres), balanceAsOf: r.balance_as_of, minBufferPiastres: Number(r.min_buffer_piastres),
+    horizonDays: r.horizon_days, recurring: r.recurring, alerts: r.alerts, updatedBy: r.updated_by, updatedAt: iso(r.updated_at),
+  });
+  private toFc = (r: Row): StoredForecast => ({ id: r.id, smeId: r.sme_id, asOf: r.as_of, modelVersion: r.model_version, requestHash: r.request_hash,
+    result: r.result, requestedBy: r.requested_by, createdAt: iso(r.created_at) });
+  cashflow = {
+    settings: async (smeId: Id) => { const [r] = await this.q('SELECT * FROM cashflow_settings WHERE sme_id = $1', [smeId]); return r && this.toCfs(r); },
+    allSettings: async () => (await this.q('SELECT * FROM cashflow_settings ORDER BY sme_id')).map(this.toCfs),
+    putSettings: async (x: CashflowSettings) => {
+      await this.q(`INSERT INTO cashflow_settings (sme_id, opening_balance_piastres, balance_as_of, min_buffer_piastres, horizon_days, recurring, alerts, updated_by, updated_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (sme_id) DO UPDATE SET opening_balance_piastres=$2, balance_as_of=$3, min_buffer_piastres=$4,
+        horizon_days=$5, recurring=$6, alerts=$7, updated_by=$8, updated_at=$9`,
+      [x.smeId, x.openingBalancePiastres, x.balanceAsOf, x.minBufferPiastres, x.horizonDays, JSON.stringify(x.recurring), x.alerts, x.updatedBy, x.updatedAt]);
+      return x;
+    },
+    putForecast: async (f: StoredForecast) => {
+      await this.q(`INSERT INTO cashflow_forecasts (id, sme_id, as_of, model_version, request_hash, result, requested_by, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+        [f.id, f.smeId, f.asOf, f.modelVersion, f.requestHash, JSON.stringify(f.result), f.requestedBy, f.createdAt]);
+      return f;
+    },
+    latestForecast: async (smeId: Id) => { const [r] = await this.q('SELECT * FROM cashflow_forecasts WHERE sme_id = $1 ORDER BY created_at DESC LIMIT 1', [smeId]); return r && this.toFc(r); },
+    putAlert: async (a: CashflowAlert) => (await this.q(`INSERT INTO cashflow_alerts (id, sme_id, gap_start, shortfall_piastres, probability, forecast_id, sent_at)
+      VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (sme_id, gap_start) DO NOTHING RETURNING id`, [a.id, a.smeId, a.gapStart, a.shortfallPiastres, a.probability, a.forecastId, a.sentAt])).length > 0,
+    alerts: async (smeId: Id) => (await this.q('SELECT * FROM cashflow_alerts WHERE sme_id = $1 ORDER BY gap_start', [smeId])).map((r) => ({
+      id: r.id, smeId: r.sme_id, gapStart: r.gap_start, shortfallPiastres: Number(r.shortfall_piastres), probability: Number(r.probability), forecastId: r.forecast_id, sentAt: iso(r.sent_at),
+    })),
   };
 
   // --- Maker-checker approvals -------------------------------------------------------------------

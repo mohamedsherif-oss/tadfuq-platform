@@ -11,7 +11,7 @@ import { MemoryKeyValue, rateLimit, withLock } from '../src/infra/kv.js';
 import { FieldCipher, DEV_ONLY_KEY } from '../src/lib/secrets.js';
 import { randomUUID } from 'node:crypto';
 import type { MockESignature } from '../src/adapters/esign.js';
-import { byInternalId, cust, payOutBatch, setup, staff } from './helpers.js';
+import { byInternalId, cust, payOutBatch, setup, signMandate, staff } from './helpers.js';
 
 describe('authorisation', () => {
   it('lets only company users act on their own company', async () => {
@@ -138,6 +138,7 @@ describe('idempotency and locks on money moves', () => {
 
   it('requires a key and refuses one reused for a different request', async () => {
     const { app, deps, smeId } = await setup();
+    await signMandate(app, deps, smeId);
     const s = (await app.inject({ method: 'POST', url: `/smes/${smeId}/suppliers`, headers: cust(smeId),
       payload: { taxRegistrationNo: '400000001', legalName: 'Packaging Supplies (demo)', iban: makeEgyptianIban('0003000100000000123456789'), accountName: 'Packaging Supplies' } })).json();
     const body = { supplierId: s.id, amount: 1_000, scheduledFor: '2026-11-28', mode: 'own_funds' };

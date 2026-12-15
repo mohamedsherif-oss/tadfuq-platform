@@ -87,10 +87,12 @@ export function buildApp(deps: Deps): FastifyInstance {
   const smes = new SmeService(deps.store);
   const invoices = new InvoiceService(deps.store, deps.eta);
   const factoring = new FactoringService(deps.store, invoices, deps.registry, deps.loanCore, deps.payments, credit, LINE, deps.bureau, deps.esign);
-  const supplierPayments = new SupplierPaymentService(deps.store, deps.payments, deps.screening, deps.registry, deps.loanCore, credit, deps.config.payments, LINE);
-  const cashflow = new CashflowService(deps.store, deps.forecast);
   const stepUp = new StepUpService(deps.kv, deps.store, deps.sms, deps.identity);
   const approvals = new ApprovalService(deps.store);
+  const supplierPayments = new SupplierPaymentService({
+    store: deps.store, payments: deps.payments, screening: deps.screening, registry: deps.registry, loanCore: deps.loanCore, esign: deps.esign,
+    sms: deps.sms, approvals, invoices, credit, policy: deps.config.payments, creditLineId: LINE, today: deps.today,
+  });
   const onboarding = new OnboardingService({
     store: deps.store, kv: deps.kv, eta: deps.eta, invoices, directory: deps.directory, identity: deps.identity,
     payments: deps.payments, sms: deps.sms, storage: deps.storage, cipher: new FieldCipher(deps.config.fieldKey),
@@ -105,6 +107,7 @@ export function buildApp(deps: Deps): FastifyInstance {
     store: deps.store, esign: deps.esign, sms: deps.sms, email: deps.email, policy: credit, collectionAccount: deps.config.collectionAccount,
     today: deps.today, notifySme: (smeId, en, ar) => onboarding.notifyCompany(smeId, en, ar),
   });
+  const cashflow = new CashflowService({ store: deps.store, client: deps.forecast, sms: deps.sms, policy: deps.config.cashflow, positionOf: (r) => ops.positionOf(r), today: deps.today });
   const funding = new FundingService({ store: deps.store, approvals, ops, sms: deps.sms, email: deps.email, policy: credit, today: deps.today });
   ops.setAllocator((r, pending) => funding.chooseLine(r, pending));
   factoring.setConcentrationCheck((buyer, advance, pending) => funding.concentrationReasons(buyer, advance, pending));
@@ -733,13 +736,72 @@ export function buildApp(deps: Deps): FastifyInstance {
     return reply.status(202).send(await ops.proposeWriteOff((req.params as { requestId: string }).requestId, reason, p));
   });
 
-  // --- Supplier payments ------------------------------------------------------------------
+  // --- Supplier payments (step 9) ----------------------------------------------------------
+  const supplierParam = (req: FastifyRequest) => (req.params as { supplierId: string }).supplierId;
+
+  app.get('/smes/:smeId/payment-mandate', async (req) => {
+    const sme = await smeFor(req, 'supplier_payments.read');
+    const m = await supplierPayments.mandate(sme.id);
+    return { mandate: m ? supplierPayments.viewMandate(m) : null };
+  });
+
+  app.post('/smes/:smeId/payment-mandate/start', async (req) => {
+    const sme = await smeFor(req, 'payments.mandate');
+    const { dailyLimit } = z.object({ dailyLimit: egp.refine((v) => v > 0) }).parse(req.body);
+    return supplierPayments.startMandate(sme, principalOf(req), Math.round(dailyLimit * 100));
+  });
+
+  app.post('/smes/:smeId/payment-mandate/sign', async (req) => {
+    const sme = await smeFor(req, 'payments.mandate');
+    const body = z.object({ mandateId: z.string(), code: z.string().regex(/^\d{6}$/) }).parse(req.body);
+    return supplierPayments.signMandate(sme, principalOf(req), body.mandateId, body.code);
+  });
+
+  app.post('/smes/:smeId/payment-mandate/revoke', async (req) => {
+    const sme = await smeFor(req, 'payments.mandate');
+    return supplierPayments.revokeMandate(sme, actor(req));
+  });
+
+  app.get('/smes/:smeId/suppliers', async (req) => {
+    const sme = await smeFor(req, 'supplier_payments.read');
+    return supplierPayments.suppliers(sme.id);
+  });
+
   app.post('/smes/:smeId/suppliers', async (req, reply) => {
     const sme = await smeFor(req, 'suppliers.manage');
     const body = z.object({
       taxRegistrationNo: z.string().regex(/^\d{9}$/), legalName: z.string().min(2), iban: z.string(), accountName: z.string().min(2),
     }).parse(req.body);
-    return reply.status(201).send(await supplierPayments.addSupplier(sme, body, actor(req)));
+    const s = await supplierPayments.addSupplier(sme, body, actor(req));
+    return reply.status(201).send(supplierPayments.viewSupplier(s, await deps.store.counterparties.get(s.counterpartyId)));
+  });
+
+  app.put('/smes/:smeId/suppliers/:supplierId/account', async (req) => {
+    const sme = await smeFor(req, 'suppliers.manage');
+    const body = z.object({ iban: z.string(), accountName: z.string().min(2) }).parse(req.body);
+    return supplierPayments.requestAccountChange(sme, supplierParam(req), body, actor(req));
+  });
+
+  app.post('/smes/:smeId/suppliers/:supplierId/account/decide', async (req) => {
+    const sme = await smeFor(req, 'suppliers.manage');
+    const { approve } = z.object({ approve: z.boolean() }).parse(req.body);
+    return supplierPayments.decideAccountChange(sme, supplierParam(req), approve, actor(req));
+  });
+
+  app.delete('/smes/:smeId/suppliers/:supplierId', async (req) => {
+    const sme = await smeFor(req, 'suppliers.manage');
+    return supplierPayments.removeSupplier(sme, supplierParam(req), actor(req));
+  });
+
+  app.get('/smes/:smeId/payables', async (req) => {
+    const sme = await smeFor(req, 'supplier_payments.read');
+    return supplierPayments.payables(sme.id);
+  });
+
+  app.get('/smes/:smeId/supplier-payments', async (req) => {
+    const sme = await smeFor(req, 'supplier_payments.read');
+    const { status } = z.object({ status: z.enum(['pending_approval', 'approved', 'submitted', 'paid', 'failed', 'cancelled']).optional() }).parse(req.query);
+    return supplierPayments.list(sme.id, status);
   });
 
   app.post('/smes/:smeId/supplier-payments', { config: { idempotent: true } }, async (req, reply) => {
@@ -749,7 +811,7 @@ export function buildApp(deps: Deps): FastifyInstance {
       mode: z.enum(['own_funds', 'supplier_finance']), repaymentDate: isoDay.optional(),
     }).parse(req.body);
     const r = await supplierPayments.createPayment(sme, { ...body, amountPiastres: Math.round(body.amount * 100) }, deps.today(), actor(req));
-    return reply.status(201).send({ payment: r.payment, financing: r.financing && viewRequest(r.financing) });
+    return reply.status(201).send({ payment: supplierPayments.view(r.payment), financing: r.financing && viewRequest(r.financing) });
   });
 
   app.post('/supplier-payments/:paymentId/approve', { config: { idempotent: true } }, async (req) => {
@@ -757,25 +819,53 @@ export function buildApp(deps: Deps): FastifyInstance {
     const payment = await deps.store.supplierPayments.get(id);
     if (!payment) throw notFound('Supplier payment');
     authorize(req, 'supplier_payments.approve', payment.smeId);
-    return withLock(deps.kv, `supplier-payment:${id}`, 120, () => supplierPayments.approve(id, actor(req), actor(req)));
+    return supplierPayments.view(await withLock(deps.kv, `supplier-payment:${id}`, 120, () => supplierPayments.approve(id, actor(req), actor(req))));
+  });
+
+  app.post('/smes/:smeId/supplier-payments/:paymentId/cancel', async (req) => {
+    const sme = await smeFor(req, 'supplier_payments.create');
+    const id = (req.params as { paymentId: string }).paymentId;
+    const { reason } = z.object({ reason: z.string().min(3).max(500) }).parse(req.body);
+    return withLock(deps.kv, `supplier-payment:${id}`, 120, () => supplierPayments.cancel(sme, id, actor(req), reason));
+  });
+
+  // Compliance: suppliers caught by sanctions/AML screening (two-person decision).
+  app.get('/compliance/screening', async (req) => { authorize(req, 'aml.review'); return supplierPayments.screeningQueue(); });
+  app.post('/compliance/suppliers/:supplierId/screening', async (req, reply) => {
+    const p = authorize(req, 'aml.review');
+    const body = z.object({ decision: z.enum(['clear', 'block']), note: z.string().min(10).max(2000) }).parse(req.body);
+    return reply.status(202).send(await supplierPayments.proposeScreeningDecision(p, supplierParam(req), body.decision, body.note));
   });
 
   // --- Cash-flow manager ---------------------------------------------------------------------
+  const recurringIn = z.array(z.object({ name: z.string().min(1).max(60), amount: egp, day_of_month: z.number().int().min(1).max(28) })).max(30);
+
+  app.get('/smes/:smeId/cashflow', async (req) => {
+    const sme = await smeFor(req, 'cashflow.read');
+    return cashflow.overview(sme);
+  });
+
+  app.put('/smes/:smeId/cashflow/settings', async (req) => {
+    const sme = await smeFor(req, 'cashflow.manage');
+    const b = z.object({
+      openingBalance: z.number().finite(), balanceAsOf: isoDay, minBuffer: z.number().min(0), horizonDays: z.number().int().min(7).max(180).default(90),
+      recurringOutflows: recurringIn.default([]), alerts: z.boolean().default(true),
+    }).parse(req.body);
+    return cashflow.saveSettings(sme, {
+      openingBalancePiastres: Math.round(b.openingBalance * 100), balanceAsOf: b.balanceAsOf, minBufferPiastres: Math.round(b.minBuffer * 100), horizonDays: b.horizonDays,
+      recurring: b.recurringOutflows.map((r) => ({ name: r.name, amountPiastres: Math.round(r.amount * 100), dayOfMonth: r.day_of_month })), alerts: b.alerts,
+    }, actor(req));
+  });
+
+  /** Runs the forecast: with the inputs sent (a what-if), or with the saved ones when the body is empty. */
   app.post('/smes/:smeId/cashflow/forecast', async (req) => {
     const sme = await smeFor(req, 'cashflow.read');
     const body = z.object({
       openingBalance: z.number(), minBuffer: z.number().min(0), horizonDays: z.number().int().min(7).max(180).optional(),
-      recurringOutflows: z.array(z.object({ name: z.string(), amount: egp, day_of_month: z.number().int().min(1).max(28) })).optional(),
-    }).parse(req.body);
-    const result = await cashflow.forecast(sme, {
-      openingBalanceEgp: body.openingBalance, minBufferEgp: body.minBuffer, horizonDays: body.horizonDays, recurringOutflows: body.recurringOutflows,
-    }, deps.today());
-    // Link each financing candidate back to the invoice record the SME sees.
-    const candidates = await Promise.all(result.financing_candidates.map(async (c) => {
-      const inv = await deps.store.invoices.get(c.receivable_id);
-      return { ...c, internalId: inv?.internalId, etaUuid: inv?.etaUuid };
-    }));
-    return { ...result, financing_candidates: candidates };
+      recurringOutflows: recurringIn.optional(),
+    }).optional().parse(req.body);
+    const input = body && { openingBalanceEgp: body.openingBalance, minBufferEgp: body.minBuffer, horizonDays: body.horizonDays, recurringOutflows: body.recurringOutflows };
+    return cashflow.run(sme, actor(req), input);
   });
 
   // --- Audit (the digital record) ---------------------------------------------------------------

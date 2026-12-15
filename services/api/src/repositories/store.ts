@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type {
   Approval, AssignmentNotice, AuditEntry, BankTransaction, BankUser, BureauReport, BuyerUser, FundingLine, LineCheck, PartnerBank, CompanyUser, InvoiceConfirmation, LedgerEntry, PayoutBatch, Counterparty, CreditAssessment, CreditReview, FactoringRequest, Id, IdentityCheck, Invoice,
-  PayoutVerification, SignInEvent, Sme, SmeDocument, SmeOwner, SmeSupplier, SupplierPayment,
+  PayoutVerification, PaymentMandate, CashflowSettings, StoredForecast, CashflowAlert, SignInEvent, Sme, SmeDocument, SmeOwner, SmeSupplier, SupplierPayment,
 } from '../domain/types.js';
 
 /**
@@ -62,7 +62,18 @@ export interface Store {
   payoutBatches: Table<PayoutBatch>;
   bankTransactions: Table<BankTransaction> & { byStatus(status: BankTransaction['status']): Promise<BankTransaction[]>; byRequest(requestId: Id): Promise<BankTransaction[]>; byBankRef(account: string, bankRef: string): Promise<BankTransaction | undefined> };
   suppliers: Table<SmeSupplier> & { bySme(smeId: Id): Promise<SmeSupplier[]> };
-  supplierPayments: Table<SupplierPayment> & { bySme(smeId: Id): Promise<SupplierPayment[]> };
+  supplierPayments: Table<SupplierPayment> & { bySme(smeId: Id): Promise<SupplierPayment[]>; byStatus(statuses: SupplierPayment['status'][]): Promise<SupplierPayment[]> };
+  mandates: Table<PaymentMandate> & { bySme(smeId: Id): Promise<PaymentMandate[]> };
+  cashflow: {
+    settings(smeId: Id): Promise<CashflowSettings | undefined>;
+    putSettings(s: CashflowSettings): Promise<CashflowSettings>;
+    allSettings(): Promise<CashflowSettings[]>;
+    putForecast(f: StoredForecast): Promise<StoredForecast>;
+    latestForecast(smeId: Id): Promise<StoredForecast | undefined>;
+    /** false when an alert for this gap was already sent. */
+    putAlert(a: CashflowAlert): Promise<boolean>;
+    alerts(smeId: Id): Promise<CashflowAlert[]>;
+  };
   approvals: Table<Approval> & { pending(): Promise<Approval[]> };
   creditReviews: Table<CreditReview> & { bySme(smeId: Id): Promise<CreditReview[]> };
   bureauReports: { put(r: BureauReport): Promise<BureauReport>; latest(subjectType: BureauReport['subjectType'], subjectId: Id): Promise<BureauReport | undefined> };
@@ -105,6 +116,9 @@ class MemFactoring extends MemTable<FactoringRequest> {
 }
 class MemBySme<T extends { id: Id; smeId: Id }> extends MemTable<T> {
   async bySme(smeId: Id) { return this.where((r) => r.smeId === smeId); }
+}
+class MemSupplierPayments extends MemBySme<SupplierPayment> {
+  async byStatus(s: SupplierPayment['status'][]) { return this.where((p) => s.includes(p.status)); }
 }
 class MemByTaxNo<T extends { id: Id; taxRegistrationNo: string }> extends MemTable<T> {
   async byTaxNo(taxNo: string) { return this.where((r) => r.taxRegistrationNo === taxNo)[0]; }
@@ -175,7 +189,25 @@ export function createInMemoryStore(): Store {
     assessments: new MemTable<CreditAssessment>(),
     factoring: new MemFactoring(),
     suppliers: new MemBySme<SmeSupplier>(),
-    supplierPayments: new MemBySme<SupplierPayment>(),
+    supplierPayments: new MemSupplierPayments(),
+    mandates: new MemBySme<PaymentMandate>(),
+    cashflow: (() => {
+      const settings = new Map<Id, CashflowSettings>();
+      const forecasts: StoredForecast[] = [];
+      const alerts: CashflowAlert[] = [];
+      return {
+        settings: async (smeId: Id) => structuredClone(settings.get(smeId)),
+        putSettings: async (x: CashflowSettings) => { settings.set(x.smeId, structuredClone(x)); return x; },
+        allSettings: async () => [...settings.values()].map((x) => structuredClone(x)),
+        putForecast: async (f: StoredForecast) => { forecasts.push(structuredClone(f)); return f; },
+        latestForecast: async (smeId: Id) => structuredClone(forecasts.filter((f) => f.smeId === smeId).at(-1)),
+        putAlert: async (a: CashflowAlert) => {
+          if (alerts.some((x) => x.smeId === a.smeId && x.gapStart === a.gapStart)) return false;
+          alerts.push(structuredClone(a)); return true;
+        },
+        alerts: async (smeId: Id) => alerts.filter((a) => a.smeId === smeId).map((a) => structuredClone(a)),
+      };
+    })(),
     approvals: new MemApprovals(),
     payoutBatches: new MemTable<PayoutBatch>(),
     buyerUsers: new MemBuyerUsers(),

@@ -78,6 +78,20 @@ export const defaultOnboardingPolicy: OnboardingPolicy = {
 
 export interface PaymentPolicy {
   dualApprovalThresholdPiastres: number; // at or above this, two approvers are needed
+  /** How far ahead a payment can be scheduled. */
+  maxScheduleDays: number;
+  /** Largest daily limit an SME can put in its debit mandate. */
+  maxMandateDailyPiastres: number;
+  /** Supplier finance (reverse factoring) is a Release 3 product: off until it runs on funding lines and the ledger. */
+  supplierFinanceEnabled: boolean;
+  mandateVersion: string;
+}
+
+export interface CashflowPolicy {
+  /** Gaps at least this likely trigger an alert. */
+  alertMinProbability: number;
+  /** A balance older than this is flagged as stale on the forecast. */
+  staleBalanceDays: number;
 }
 
 export interface AppConfig {
@@ -94,6 +108,7 @@ export interface AppConfig {
   forecastServiceUrl: string;
   credit: CreditPolicy;
   payments: PaymentPolicy;
+  cashflow: CashflowPolicy;
   onboarding: OnboardingPolicy;
   /** Tadfuq's collection account: where buyers and SMEs pay. */
   collectionAccount: { bank: string; iban: string; name: string };
@@ -171,7 +186,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     },
     forecastServiceUrl: env.FORECAST_URL ?? 'http://localhost:8000',
     credit: defaultCreditPolicy,
-    payments: { dualApprovalThresholdPiastres: Number(env.DUAL_APPROVAL_EGP ?? 100_000) * EGP },
+    payments: {
+      dualApprovalThresholdPiastres: Number(env.DUAL_APPROVAL_EGP ?? 100_000) * EGP,
+      maxScheduleDays: 90,
+      maxMandateDailyPiastres: Number(env.MAX_MANDATE_DAILY_EGP ?? 10_000_000) * EGP,
+      supplierFinanceEnabled: env.SUPPLIER_FINANCE_ENABLED === 'true',
+      mandateVersion: 'debit-mandate-v1',
+    },
+    cashflow: { alertMinProbability: 0.5, staleBalanceDays: 7 },
     onboarding: defaultOnboardingPolicy,
     documentDir: env.DOCUMENT_DIR,
     collectionAccount: {

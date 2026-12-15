@@ -66,6 +66,11 @@ export const PERMISSIONS = {
   'suppliers.manage': { staff: [], customer: ['owner', 'finance_manager'] },
   'supplier_payments.create': { staff: [], customer: ['owner', 'signatory', 'finance_manager'] },
   'supplier_payments.approve': { staff: [], customer: ['owner', 'signatory'] },
+  'supplier_payments.read': { staff: ['admin', 'operations', 'compliance'], customer: ['owner', 'signatory', 'finance_manager', 'viewer'] },
+  'payments.mandate': { staff: [], customer: ['owner', 'signatory'] },
+  'cashflow.manage': { staff: [], customer: ['owner', 'finance_manager'] },
+  'aml.review': { staff: ['admin', 'compliance'], customer: [] },
+  'aml.approve': { staff: ['admin', 'compliance'], customer: [] },
   'cashflow.read': { staff: ['admin', 'credit', 'head_of_credit'], customer: ['owner', 'signatory', 'finance_manager', 'viewer'] },
   // Control functions
   'approvals.read': { staff: FIN_STAFF, customer: [] },

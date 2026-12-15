@@ -3,7 +3,7 @@ import type { InMemoryFactoringRegistry } from '../src/adapters/fra-registry.js'
 import type { MockLoanCore } from '../src/adapters/loan-core.js';
 import type { MockPaymentProvider } from '../src/adapters/payments.js';
 import { makeEgyptianIban } from '../src/lib/iban.js';
-import { byInternalId, cust, payOutBatch, setup, signOffer, staff, StubForecast } from './helpers.js';
+import { byInternalId, cust, payOutBatch, setup, signMandate, signOffer, staff, StubForecast, TODAY } from './helpers.js';
 
 describe('invoice & data hub', () => {
   it('pulls ETA documents, splits receivables from payables and sets due dates', async () => {
@@ -101,11 +101,12 @@ describe('supplier payments', () => {
 
   it('verifies and screens suppliers, then needs two approvals above the threshold', async () => {
     const { app, deps, smeId } = await setup();
+    await signMandate(app, deps, smeId);
     const s = (await app.inject({ method: 'POST', url: `/smes/${smeId}/suppliers`, headers: cust(smeId), payload: supplier })).json();
     expect([s.verification, s.screening]).toEqual(['verified', 'clear']);
 
     const created = await app.inject({ method: 'POST', url: `/smes/${smeId}/supplier-payments`, headers: cust(smeId),
-      payload: { supplierId: s.id, amount: 250_000, scheduledFor: '2026-11-28', mode: 'own_funds', etaInvoiceUuid: 'demo-SUP-2026-501' } });
+      payload: { supplierId: s.id, amount: 250_000, scheduledFor: TODAY, mode: 'own_funds', etaInvoiceUuid: 'demo-SUP-2026-501' } });
     const { payment } = created.json();
     expect(payment.approvalsRequired).toBe(2);
 
@@ -125,15 +126,16 @@ describe('supplier payments', () => {
       payload: { ...supplier, taxRegistrationNo: '499999999', legalName: 'Sanctioned Trading Ltd' } })).json();
     expect(s.screening).toBe('hit');
     const res = await app.inject({ method: 'POST', url: `/smes/${smeId}/supplier-payments`, headers: cust(smeId),
-      payload: { supplierId: s.id, amount: 1_000, scheduledFor: '2026-11-28', mode: 'own_funds' } });
+      payload: { supplierId: s.id, amount: 1_000, scheduledFor: TODAY, mode: 'own_funds' } });
     expect(res.statusCode).toBe(422);
   });
 
   it('finances a supplier invoice (reverse factoring) and pays from the bank line', async () => {
     const { app, deps, smeId } = await setup();
+    deps.config.payments.supplierFinanceEnabled = true;                    // Release 3 product, off by default
     const s = (await app.inject({ method: 'POST', url: `/smes/${smeId}/suppliers`, headers: cust(smeId), payload: supplier })).json();
     const res = await app.inject({ method: 'POST', url: `/smes/${smeId}/supplier-payments`, headers: cust(smeId),
-      payload: { supplierId: s.id, amount: 250_000, scheduledFor: '2026-11-28', mode: 'supplier_finance',
+      payload: { supplierId: s.id, amount: 250_000, scheduledFor: TODAY, mode: 'supplier_finance',
         etaInvoiceUuid: 'demo-SUP-2026-501', repaymentDate: '2027-01-25' } });
     expect(res.statusCode).toBe(201);
     const { payment, financing } = res.json();

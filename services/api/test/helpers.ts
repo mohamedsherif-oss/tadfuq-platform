@@ -130,3 +130,14 @@ export async function payOutBatch(app: Awaited<ReturnType<typeof setup>>['app'])
   if (ok.statusCode !== 200) throw new Error(`approve failed: ${ok.body}`);
   return prep.json();
 }
+
+/** The SME's owner signs a debit mandate (needed for own-funds supplier payments). */
+export async function signMandate(app: Awaited<ReturnType<typeof setup>>['app'], deps: Deps, smeId: string, dailyLimit = 1_000_000) {
+  const h = cust(smeId);
+  const start = await app.inject({ method: 'POST', url: `/smes/${smeId}/payment-mandate/start`, headers: h, payload: { dailyLimit } });
+  if (start.statusCode !== 200) throw new Error(`mandate start failed: ${start.body}`);
+  const signed = await app.inject({ method: 'POST', url: `/smes/${smeId}/payment-mandate/sign`, headers: cust(smeId),
+    payload: { mandateId: start.json().mandateId, code: (deps.esign as MockESignature).lastCode } });
+  if (signed.statusCode !== 200) throw new Error(`mandate sign failed: ${signed.body}`);
+  return signed.json();
+}

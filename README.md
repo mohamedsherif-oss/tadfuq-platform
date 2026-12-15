@@ -135,9 +135,17 @@ Money-moving calls (`/factoring/:id/accept`, supplier payments) need an `Idempot
 | POST | `/factoring/:id/accept` | Accept: registry freeze → loan core → payout |
 | GET | `/factoring/:id` | Factoring request status |
 | POST | `/smes/:id/suppliers` | Add a supplier (IBAN check plus sanctions screening) |
-| POST | `/smes/:id/supplier-payments` | Create a supplier payment (`own_funds` or `supplier_finance`) |
-| POST | `/supplier-payments/:id/approve` | Approve; submits to the bank or PSP once enough approvals are in |
-| POST | `/smes/:id/cashflow/forecast` | Cash-flow forecast, gaps and financing candidates |
+| GET / POST | `/smes/:id/payment-mandate`, `.../start`, `.../sign`, `.../revoke` | Debit mandate: e-signed by an owner or signatory, with a daily limit |
+| GET / DELETE | `/smes/:id/suppliers`, `/smes/:id/suppliers/:supplierId` | List suppliers (IBANs masked); remove one with no open payments |
+| PUT / POST | `/smes/:id/suppliers/:supplierId/account`, `.../account/decide` | New bank account for a supplier; a second company user confirms or rejects |
+| GET | `/smes/:id/payables` | Open supplier invoices with what is scheduled and what is left |
+| GET / POST | `/smes/:id/supplier-payments` | List payments (by status); create one (`own_funds`; `supplier_finance` off until Release 3) |
+| POST | `/supplier-payments/:id/approve` | Approve (never the maker); sent on its date once enough approvals are in |
+| POST | `/smes/:id/supplier-payments/:paymentId/cancel` | Cancel before it is sent |
+| GET / POST | `/compliance/screening`, `/compliance/suppliers/:id/screening` | Suppliers held by screening; clear or block (second officer approves) |
+| GET | `/smes/:id/cashflow` | Saved inputs, latest stored forecast, open gap alerts |
+| PUT | `/smes/:id/cashflow/settings` | Save bank balance and date, buffer, horizon, recurring costs, alerts on/off |
+| POST | `/smes/:id/cashflow/forecast` | Run the forecast: empty body uses the saved inputs; a body is a what-if |
 | GET | `/audit` | Audit log |
 
 ## Design decisions

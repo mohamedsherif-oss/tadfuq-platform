@@ -71,6 +71,18 @@ export const PERMISSIONS = {
   'cashflow.manage': { staff: [], customer: ['owner', 'finance_manager'] },
   'aml.review': { staff: ['admin', 'compliance'], customer: [] },
   'aml.approve': { staff: ['admin', 'compliance'], customer: [] },
+  // Compliance (step 11)
+  'aml.alerts': { staff: ['admin', 'compliance', 'operations'], customer: [] },
+  'complaints.create': { staff: [], customer: ['owner', 'signatory', 'finance_manager', 'viewer'] },
+  'complaints.read': { staff: ALL_STAFF, customer: ['owner', 'signatory', 'finance_manager', 'viewer'] },
+  'complaints.handle': { staff: ['admin', 'compliance', 'operations'], customer: [] },
+  'reports.manage': { staff: ['admin', 'compliance'], customer: [] },
+  'reports.approve': { staff: ['admin', 'compliance'], customer: [] },
+  'privacy.manage': { staff: ['admin', 'compliance'], customer: [] },
+  'privacy.approve': { staff: ['admin', 'compliance'], customer: [] },
+  'outsourcing.read': { staff: FIN_STAFF, customer: [] },
+  'outsourcing.manage': { staff: ['admin', 'compliance'], customer: [] },
+  'outsourcing.approve': { staff: ['admin', 'compliance'], customer: [] },
   'cashflow.read': { staff: ['admin', 'credit', 'head_of_credit'], customer: ['owner', 'signatory', 'finance_manager', 'viewer'] },
   // Accounting (step 10)
   'accounting.read': { staff: ['admin', 'finance', 'readonly', 'compliance', 'head_of_credit'], customer: [] },

@@ -19,6 +19,9 @@ const CHECKER_PERMISSION: Partial<Record<ApprovalKind, Permission>> = {
   'writeoff.approve': 'writeoff.approve',
   'funding_line.change': 'funding.approve',
   'aml.high_risk_decision': 'aml.approve',
+  'report.approve': 'reports.approve',
+  'privacy.erasure': 'privacy.approve',
+  'outsourcing.change': 'outsourcing.approve',
 };
 
 /**
@@ -27,13 +30,14 @@ const CHECKER_PERMISSION: Partial<Record<ApprovalKind, Permission>> = {
  * the database (approvals_four_eyes constraint).
  */
 export class ApprovalService {
-  private readonly executors = new Map<ApprovalKind, Executor>();
-  private readonly onReject = new Map<ApprovalKind, Executor>();
+  /** Several modules may act on one kind (e.g. high-risk AML decisions); each checks the approval's entity. */
+  private readonly executors = new Map<ApprovalKind, Executor[]>();
+  private readonly onReject = new Map<ApprovalKind, Executor[]>();
   constructor(private readonly store: Store) {}
 
   register(kind: ApprovalKind, run: Executor, onReject?: Executor) {
-    this.executors.set(kind, run);
-    if (onReject) this.onReject.set(kind, onReject);
+    this.executors.set(kind, [...(this.executors.get(kind) ?? []), run]);
+    if (onReject) this.onReject.set(kind, [...(this.onReject.get(kind) ?? []), onReject]);
   }
 
   async propose(kind: ApprovalKind, entity: string, entityId: string, payload: Record<string, unknown>, maker: Principal): Promise<Approval> {
@@ -65,11 +69,11 @@ export class ApprovalService {
       a.checkerAt = new Date().toISOString();
       a.reason = reason;
       if (a.status === 'approved') {
-        const run = this.executors.get(a.kind);
-        if (!run) throw new AppError(500, 'no_executor', `Nothing is registered to carry out ${a.kind}`);
-        await run(a, checker);
+        const runs = this.executors.get(a.kind);
+        if (!runs?.length) throw new AppError(500, 'no_executor', `Nothing is registered to carry out ${a.kind}`);
+        for (const run of runs) await run(a, checker);
       } else {
-        await this.onReject.get(a.kind)?.(a, checker);
+        for (const run of this.onReject.get(a.kind) ?? []) await run(a, checker);
       }
       await this.store.approvals.put(a);
       await this.store.audit.append({ actor: checker.subject, action: `approval.${a.status}`, entity: a.entity, entityId: a.entityId,

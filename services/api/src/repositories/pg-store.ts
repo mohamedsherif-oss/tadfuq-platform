@@ -3,10 +3,10 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import type {
   Approval, AssignmentNotice, AuditEntry, BankTransaction, BankUser, BureauReport, BuyerUser, FundingLine, LineCheck, PartnerBank, CompanyUser, InvoiceConfirmation, LedgerEntry, PayoutBatch, Counterparty, CreditAssessment, CreditReview, FactoringRequest, Id, IdentityCheck, Invoice,
-  PayoutVerification, GlJournal, GlReconciliation, FeeInvoice, PaymentMandate, CashflowSettings, StoredForecast, CashflowAlert, SignInEvent, Sme, SmeDocument, SmeOwner, SmeSupplier, SupplierPayment,
+  PayoutVerification, DocBase, AmlProfile, AmlAlert, AmlCase, Complaint, RegulatoryReport, Consent, DataRequest, DataBreach, Vendor, GlJournal, GlReconciliation, FeeInvoice, PaymentMandate, CashflowSettings, StoredForecast, CashflowAlert, SignInEvent, Sme, SmeDocument, SmeOwner, SmeSupplier, SupplierPayment,
 } from '../domain/types.js';
 import type { FieldCipher } from '../lib/secrets.js';
-import { auditHash, GENESIS, type Store } from './store.js';
+import { auditHash, GENESIS, type DocRepo, type Store } from './store.js';
 
 // BIGINT piastres fit safely in a JS number (up to EGP 90 trillion). Dates stay strings.
 pg.types.setTypeParser(20, (v) => Number(v));
@@ -388,6 +388,39 @@ export class PgStore implements Store {
       return p;
     }),
   };
+
+  // --- Compliance records (step 11): indexed columns + JSON ---------------------------------------------------
+  private doc<T extends DocBase>(table: string, extraCols: Record<string, (row: T) => unknown> = {}): DocRepo<T> {
+    const to = (r: Row): T => ({ ...r.data, id: r.id, ref: opt(r.ref), smeId: opt(r.sme_id), subject: opt(r.subject), status: r.status,
+      dueAt: r.due_at ? iso(r.due_at) : undefined, createdAt: iso(r.created_at), updatedAt: iso(r.updated_at) });
+    const extra = Object.keys(extraCols);
+    return {
+      get: async (id: Id) => { const [r] = await this.q(`SELECT * FROM ${table} WHERE id = $1`, [id]); return r && to(r); },
+      all: async () => (await this.q(`SELECT * FROM ${table} ORDER BY created_at, id`)).map(to),
+      bySme: async (smeId: Id) => (await this.q(`SELECT * FROM ${table} WHERE sme_id = $1 ORDER BY created_at, id`, [smeId])).map(to),
+      bySubject: async (subject: string) => (await this.q(`SELECT * FROM ${table} WHERE subject = $1 ORDER BY created_at, id`, [subject])).map(to),
+      byStatus: async (st: string[]) => (await this.q(`SELECT * FROM ${table} WHERE status = ANY($1) ORDER BY created_at, id`, [st])).map(to),
+      byRef: async (ref: string) => { const [r] = await this.q(`SELECT * FROM ${table} WHERE ref = $1`, [ref]); return r && to(r); },
+      put: async (row: T) => {
+        const { id, ref, smeId, subject, status, dueAt, createdAt, updatedAt, ...data } = row;
+        const cols = ['id', 'ref', 'sme_id', 'subject', 'status', 'due_at', 'data', 'created_at', 'updated_at', ...extra.map((c) => c.replace(/[A-Z]/g, (m) => `_${m.toLowerCase()}`))];
+        const vals = [id, ref ?? null, smeId ?? null, subject ?? null, status, dueAt ?? null, JSON.stringify(data), createdAt, updatedAt, ...extra.map((c) => extraCols[c](row))];
+        const ph = vals.map((_, i) => `$${i + 1}`).join(',');
+        const upd = cols.filter((c) => !['id', 'created_at'].includes(c)).map((c) => `${c}=EXCLUDED.${c}`).join(', ');
+        await this.q(`INSERT INTO ${table} (${cols.join(',')}) VALUES (${ph}) ON CONFLICT (id) DO UPDATE SET ${upd}`, vals);
+        return row;
+      },
+    };
+  }
+  amlProfiles = this.doc<AmlProfile>('aml_profiles');
+  amlAlerts = this.doc<AmlAlert>('aml_alerts', { dedupeKey: (a) => a.dedupeKey });
+  amlCases = this.doc<AmlCase>('aml_cases');
+  complaints = this.doc<Complaint>('complaints');
+  reports = this.doc<RegulatoryReport>('regulatory_reports');
+  consents = this.doc<Consent>('consents');
+  dataRequests = this.doc<DataRequest>('data_requests');
+  breaches = this.doc<DataBreach>('data_breaches');
+  vendors = this.doc<Vendor>('outsourcing_vendors');
 
   // --- Accounting (step 10) -----------------------------------------------------------------------------------
   private toJ = (r: Row): GlJournal => ({

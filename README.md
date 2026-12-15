@@ -149,6 +149,15 @@ Money-moving calls (`/factoring/:id/accept`, supplier payments) need an `Idempot
 | GET | `/accounting/reconciliations` | Recent reconciliation results |
 | POST | `/accounting/fee-invoices/run` | Raise pending fee invoices and refresh their ETA status |
 | GET | `/smes/:id/fee-invoices`, `.../:invoiceId/pdf` | The SME's fee tax invoices from Tadfuq, and the PDF |
+| GET / POST | `/compliance/aml/profiles/:smeId` (`/rate`, `/edd`, `/freeze`) | AML risk rating; EDD and freeze/unfreeze proposals (second officer approves) |
+| GET / POST | `/compliance/aml/alerts`, `/compliance/aml/alerts/:id/close`, `/compliance/aml/run` | Monitoring alerts; close; run screening and monitoring now |
+| GET / POST | `/compliance/aml/cases`, `.../:id/notes`, `.../:id/close`, `.../:id/str`, `.../:id/str-reference` | Cases from alerts; STR proposal (second officer approves) and EMLCU reference |
+| GET / POST | `/smes/:id/complaints`, `.../:id/reopen`, `.../:id/close` | Customer complaints |
+| GET / POST | `/complaints`, `/complaints/:id`, `.../assign`, `.../notes`, `.../resolve` | Complaints register and handling (staff) |
+| GET / POST | `/compliance/reports`, `.../:id/csv`, `.../:id/submit-for-approval`, `.../:id/submitted` | Regulatory reports: generate, approve (two people), submit |
+| GET / POST | `/me/consents`, `/me/data-requests`, `/me/data-requests/:id/export` | Consents and data subject requests (Law 151) |
+| GET / POST | `/compliance/data-requests` (`/complete`, `/refuse`, `/erasure`), `/compliance/breaches` | Handling requests; breach register with the 72-hour clock |
+| GET / POST | `/compliance/vendors`, `/compliance/data-residency` | Outsourcing register (Decree 141, changes by two) and data-residency check (Decree 139) |
 | GET | `/smes/:id/cashflow` | Saved inputs, latest stored forecast, open gap alerts |
 | PUT | `/smes/:id/cashflow/settings` | Save bank balance and date, buffer, horizon, recurring costs, alerts on/off |
 | POST | `/smes/:id/cashflow/forecast` | Run the forecast: empty body uses the saved inputs; a body is a what-if |

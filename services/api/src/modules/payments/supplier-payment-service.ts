@@ -61,6 +61,10 @@ export const paymentReference = (id: string) => `SP-${id.replace(/-/g, '').slice
  * above the threshold. Future-dated payments are released by the daily run.
  */
 export class SupplierPaymentService {
+  /** Company-level holds (AML/CFT): new payments are refused and approved ones wait. */
+  private smeCheck?: (smeId: string) => Promise<string[]>;
+  setSmeCheck(c: (smeId: string) => Promise<string[]>) { this.smeCheck = c; }
+
   constructor(private readonly d: SupplierPaymentDeps) {
     d.approvals.register('aml.high_risk_decision', (a, checker) => this.applyScreeningDecision(a, checker));
   }
@@ -327,6 +331,8 @@ export class SupplierPaymentService {
   }
 
   async createPayment(sme: Sme, input: CreatePaymentInput, today: string, actor: string): Promise<{ payment: SupplierPayment; financing?: FactoringRequest }> {
+    const held = this.smeCheck ? await this.smeCheck(sme.id) : [];
+    if (held.length) throw unprocessable(held[0]);
     const supplier = await this.supplierOf(sme.id, input.supplierId);
     if (supplier.status === 'screening_review') throw unprocessable('Supplier did not pass sanctions/AML screening: referred to compliance');
     if (supplier.status === 'blocked' || supplier.screening !== 'clear') throw unprocessable('Payments to this supplier are blocked by compliance');
@@ -459,6 +465,7 @@ export class SupplierPaymentService {
 
   /** Sends the instruction to the bank. Checks again everything that may have changed since approval. */
   private async submit(p: SupplierPayment, actor: string) {
+    if (this.smeCheck && (await this.smeCheck(p.smeId)).length) return;           // held by compliance: stays approved, not sent
     const supplier = (await this.d.store.suppliers.get(p.supplierId))!;
     const fail = (why: string) => { p.status = 'failed'; p.failureReason = why; };
     if (supplier.status !== 'active' || supplier.screening !== 'clear') return fail('Supplier is no longer cleared for payment');

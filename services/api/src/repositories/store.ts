@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type {
   Approval, AssignmentNotice, AuditEntry, BankTransaction, BankUser, BureauReport, BuyerUser, FundingLine, LineCheck, PartnerBank, CompanyUser, InvoiceConfirmation, LedgerEntry, PayoutBatch, Counterparty, CreditAssessment, CreditReview, FactoringRequest, Id, IdentityCheck, Invoice,
-  PayoutVerification, GlJournal, GlReconciliation, FeeInvoice, PaymentMandate, CashflowSettings, StoredForecast, CashflowAlert, SignInEvent, Sme, SmeDocument, SmeOwner, SmeSupplier, SupplierPayment,
+  PayoutVerification, DocBase, AmlProfile, AmlAlert, AmlCase, Complaint, RegulatoryReport, Consent, DataRequest, DataBreach, Vendor, GlJournal, GlReconciliation, FeeInvoice, PaymentMandate, CashflowSettings, StoredForecast, CashflowAlert, SignInEvent, Sme, SmeDocument, SmeOwner, SmeSupplier, SupplierPayment,
 } from '../domain/types.js';
 
 /**
@@ -63,6 +63,15 @@ export interface Store {
   bankTransactions: Table<BankTransaction> & { byStatus(status: BankTransaction['status']): Promise<BankTransaction[]>; byRequest(requestId: Id): Promise<BankTransaction[]>; byBankRef(account: string, bankRef: string): Promise<BankTransaction | undefined> };
   suppliers: Table<SmeSupplier> & { bySme(smeId: Id): Promise<SmeSupplier[]> };
   supplierPayments: Table<SupplierPayment> & { bySme(smeId: Id): Promise<SupplierPayment[]>; byStatus(statuses: SupplierPayment['status'][]): Promise<SupplierPayment[]> };
+  amlProfiles: DocRepo<AmlProfile>;
+  amlAlerts: DocRepo<AmlAlert>;
+  amlCases: DocRepo<AmlCase>;
+  complaints: DocRepo<Complaint>;
+  reports: DocRepo<RegulatoryReport>;
+  consents: DocRepo<Consent>;
+  dataRequests: DocRepo<DataRequest>;
+  breaches: DocRepo<DataBreach>;
+  vendors: DocRepo<Vendor>;
   glJournals: { put(j: GlJournal): Promise<GlJournal>; all(): Promise<GlJournal[]>; byStatus(s: GlJournal['status'][]): Promise<GlJournal[]> };
   glReconciliations: { put(r: GlReconciliation): Promise<GlReconciliation>; recent(limit?: number): Promise<GlReconciliation[]> };
   feeInvoices: Table<FeeInvoice> & { byRequest(requestId: Id): Promise<FeeInvoice | undefined>; bySme(smeId: Id): Promise<FeeInvoice[]> };
@@ -88,6 +97,14 @@ export interface Store {
     verify(): Promise<{ intact: boolean; checked: number; firstBrokenId?: number }>;
   };
   close(): Promise<void>;
+}
+
+/** Compliance records: a few indexed columns, the rest as JSON. */
+export interface DocRepo<T extends DocBase> extends Table<T> {
+  bySme(smeId: Id): Promise<T[]>;
+  bySubject(subject: string): Promise<T[]>;
+  byStatus(statuses: string[]): Promise<T[]>;
+  byRef(ref: string): Promise<T | undefined>;
 }
 
 export interface Table<T extends { id: Id }> {
@@ -119,6 +136,18 @@ class MemFactoring extends MemTable<FactoringRequest> {
 }
 class MemBySme<T extends { id: Id; smeId: Id }> extends MemTable<T> {
   async bySme(smeId: Id) { return this.where((r) => r.smeId === smeId); }
+}
+class MemDocRepo<T extends DocBase> extends MemTable<T> implements DocRepo<T> {
+  constructor(private readonly guard?: (row: T, all: T[], old?: T) => void) { super(); }
+  override async put(row: T) {
+    if (this.guard) this.guard(row, [...this.rows.values()], this.rows.get(row.id));
+    if (row.ref && [...this.rows.values()].some((r) => r.ref === row.ref && r.id !== row.id)) throw new Error('duplicate ref');
+    return super.put(row);
+  }
+  async bySme(smeId: Id) { return this.where((r) => r.smeId === smeId); }
+  async bySubject(subject: string) { return this.where((r) => r.subject === subject); }
+  async byStatus(st: string[]) { return this.where((r) => st.includes(r.status)); }
+  async byRef(ref: string) { return this.where((r) => r.ref === ref)[0]; }
 }
 class MemFeeInvoices extends MemBySme<FeeInvoice> {
   async byRequest(requestId: Id) { return this.where((f) => f.requestId === requestId)[0]; }
@@ -197,6 +226,17 @@ export function createInMemoryStore(): Store {
     suppliers: new MemBySme<SmeSupplier>(),
     supplierPayments: new MemSupplierPayments(),
     mandates: new MemBySme<PaymentMandate>(),
+    amlProfiles: new MemDocRepo<AmlProfile>(),
+    amlAlerts: new MemDocRepo<AmlAlert>((a, all) => { if (all.some((x) => x.dedupeKey === a.dedupeKey && x.id !== a.id)) throw new Error('duplicate key value violates unique constraint "aml_alerts_dedupe_key_key"'); }),
+    amlCases: new MemDocRepo<AmlCase>(),
+    complaints: new MemDocRepo<Complaint>(),
+    reports: new MemDocRepo<RegulatoryReport>((r, _all, old) => {
+      if (old && ['approved', 'submitted'].includes(old.status) && (old.hash !== r.hash || JSON.stringify(old.data) !== JSON.stringify(r.data))) throw new Error('An approved report cannot be changed');
+    }),
+    consents: new MemDocRepo<Consent>((_c, _all, old) => { if (old) throw new Error('Consents are append-only: record a new consent or withdrawal'); }),
+    dataRequests: new MemDocRepo<DataRequest>(),
+    breaches: new MemDocRepo<DataBreach>(),
+    vendors: new MemDocRepo<Vendor>(),
     glJournals: (() => {
       const t = new MemTable<GlJournal>();
       return {

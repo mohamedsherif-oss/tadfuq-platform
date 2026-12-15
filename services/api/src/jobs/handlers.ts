@@ -162,6 +162,52 @@ export async function feeInvoices(deps: Deps) {
   return { ...(await svc.issueFeeInvoices()), eta: await svc.refreshEtaStatus() };
 }
 
+async function complianceServices(deps: Deps) {
+  const { ApprovalService } = await import('../modules/approvals/approval-service.js');
+  const { AmlService } = await import('../modules/compliance/aml-service.js');
+  const { ComplaintsService } = await import('../modules/compliance/complaints-service.js');
+  const { PrivacyService } = await import('../modules/compliance/privacy-service.js');
+  const { ReportsService } = await import('../modules/compliance/reports-service.js');
+  const { OperationsService } = await import('../modules/factoring/operations-service.js');
+  const { FundingService } = await import('../modules/funding/funding-service.js');
+  const approvals = new ApprovalService(deps.store);
+  const c = deps.config.compliance;
+  const aml = new AmlService({ store: deps.store, screening: deps.screening, approvals, policy: c.aml, today: deps.today });
+  const complaints = new ComplaintsService({ store: deps.store, sms: deps.sms, policy: c.complaints, today: deps.today });
+  const privacy = new PrivacyService({ store: deps.store, approvals, policy: c.privacy, today: deps.today });
+  const ops = new OperationsService({
+    store: deps.store, approvals, loanCore: deps.loanCore, payments: deps.payments, registry: deps.registry, insurer: deps.insurer,
+    policy: deps.config.credit, creditLineId: 'BANK-LINE-1', collectionAccount: 'TADFUQ-COLLECTION-1', today: deps.today, notify: async () => {},
+  });
+  const funding = new FundingService({ store: deps.store, approvals, ops, sms: deps.sms, email: deps.email, policy: deps.config.credit, today: deps.today });
+  const reports = new ReportsService({ store: deps.store, approvals, aml, complaints, portfolio: () => funding.portfolio() });
+  return { aml, complaints, privacy, reports };
+}
+
+/** Daily: sanctions re-screening and periodic AML reviews, transaction monitoring, complaint and privacy deadlines. */
+export async function complianceDaily(deps: Deps) {
+  const s = await complianceServices(deps);
+  return { screening: await s.aml.screenAll(), monitoring: await s.aml.monitor(), complaints: await s.complaints.dailyRun(), privacy: await s.privacy.dailyRun() };
+}
+
+/** 1st of the month: drafts last month's FRA portfolio report; at a quarter start also the complaints and AML summaries. Two people still approve each. */
+export async function complianceReports(deps: Deps) {
+  const s = await complianceServices(deps);
+  const [y, m] = deps.today().split('-').map(Number);
+  const prev = m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`;
+  const made: string[] = [];
+  const draft = async (type: 'fra_portfolio' | 'fra_complaints' | 'aml_summary', period: string) => {
+    try { made.push((await s.reports.generate('system:jobs', type, period)).ref!); } catch { /* already approved or submitted */ }
+  };
+  await draft('fra_portfolio', prev);
+  if ([1, 4, 7, 10].includes(m)) {
+    const q = `${m === 1 ? y - 1 : y}-Q${m === 1 ? 4 : (m - 1) / 3}`;
+    await draft('fra_complaints', q);
+    await draft('aml_summary', q);
+  }
+  return { drafted: made };
+}
+
 export const JOBS = {
   'offers.expire': { every: '*/15 * * * *', run: (d: Deps) => expireOffers(d) },
   'eta.sync-all': { every: '30 1 * * *', run: (d: Deps) => syncAllEta(d) },
@@ -171,6 +217,8 @@ export const JOBS = {
   'cashflow.daily': { every: '0 7 * * *', run: (d: Deps) => cashflowDaily(d) },                               // 07:00 Cairo, after the ETA sync and the factoring run
   'accounting.daily': { every: '30 2 * * *', run: (d: Deps) => accountingDaily(d) },                         // 02:30 Cairo: yesterday's journal and reconciliation
   'accounting.fee-invoices': { every: '10 * * * *', run: (d: Deps) => feeInvoices(d) },                       // hourly
+  'compliance.daily': { every: '15 3 * * *', run: (d: Deps) => complianceDaily(d) },                          // 03:15 Cairo
+  'compliance.reports': { every: '0 4 1 * *', run: (d: Deps) => complianceReports(d) },                       // 04:00 on the 1st
   'notices.send': { every: '15 * * * *', run: (d: Deps) => sendNotices(d) },                                  // hourly
   'credit.reviews-due': { every: '5 7 * * *', run: (d: Deps) => checkReviewsDue(d) },                          // 07:05 Cairo
   'payout-verifications.send': { every: '*/30 8-17 * * 0-4', run: (d: Deps) => sendPayoutVerifications(d) },   // Cairo banking hours, Sun–Thu   // 01:30 Cairo, after the ETA's daily cut

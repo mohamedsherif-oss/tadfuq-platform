@@ -117,6 +117,23 @@ export interface AccountingPolicy {
   feeInvoices: boolean;
 }
 
+export interface CompliancePolicy {
+  aml: {
+    policyVersion: string;
+    highRiskSectors: string[];
+    reviewYears: { low: number; medium: number; high: number };
+    largeUnidentifiedPiastres: number;
+    overpaymentMinPiastres: number;
+    overpaymentShareBps: number;
+    quickRepaymentDays: number;
+    repeatedUnidentifiedCount: number;
+    repeatedWindowDays: number;
+  };
+  /** Complaint handling times (placeholders until counsel confirms the FRA consumer-protection rules). */
+  complaints: { resolveBusinessDays: number; reopenDays: number };
+  privacy: { requestDays: number; breachNotifyHours: number; retentionYears: number; privacyNoticeVersion: string };
+}
+
 export interface CashflowPolicy {
   /** Gaps at least this likely trigger an alert. */
   alertMinProbability: number;
@@ -140,6 +157,7 @@ export interface AppConfig {
   payments: PaymentPolicy;
   cashflow: CashflowPolicy;
   accounting: AccountingPolicy;
+  compliance: CompliancePolicy;
   onboarding: OnboardingPolicy;
   /** Tadfuq's collection account: where buyers and SMEs pay. */
   collectionAccount: { bank: string; iban: string; name: string };
@@ -225,6 +243,21 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       mandateVersion: 'debit-mandate-v1',
     },
     cashflow: { alertMinProbability: 0.5, staleBalanceDays: 7 },
+    compliance: {
+      aml: {
+        policyVersion: 'aml-v0.1',
+        highRiskSectors: ['real estate', 'precious metals', 'jewellery', 'money exchange', 'construction', 'used cars'],
+        reviewYears: { low: 3, medium: 2, high: 1 },
+        largeUnidentifiedPiastres: 1_000_000 * EGP,
+        overpaymentMinPiastres: 50_000 * EGP,
+        overpaymentShareBps: 1_000,
+        quickRepaymentDays: 7,
+        repeatedUnidentifiedCount: 3,
+        repeatedWindowDays: 30,
+      },
+      complaints: { resolveBusinessDays: 15, reopenDays: 30 },
+      privacy: { requestDays: 30, breachNotifyHours: 72, retentionYears: 5, privacyNoticeVersion: 'privacy-v1' },
+    },
     accounting: {
       journalCode: env.ODOO_JOURNAL ?? 'TQF', salesJournalCode: env.ODOO_SALES_JOURNAL ?? 'INV',
       feeTaxBps: Number(env.FEE_VAT_BPS ?? 0), feeInvoices: env.FEE_INVOICES !== 'false',

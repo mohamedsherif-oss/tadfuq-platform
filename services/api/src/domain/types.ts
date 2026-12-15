@@ -320,7 +320,8 @@ export interface Approval {
 }
 export type ApprovalKind =
   | 'credit.approve' | 'credit.change_terms' | 'payout.approve' | 'payout_account.change'
-  | 'settings.change' | 'staff.change' | 'writeoff.approve' | 'report.approve' | 'aml.high_risk_decision' | 'payment.match' | 'funding_line.change';
+  | 'settings.change' | 'staff.change' | 'writeoff.approve' | 'report.approve' | 'aml.high_risk_decision' | 'payment.match' | 'funding_line.change'
+  | 'privacy.erasure' | 'outsourcing.change';
 
 /** One sign-in or step-up attempt (FRA Decision 140 of 2023: time, device, network, location). */
 export interface SignInEvent {
@@ -613,4 +614,140 @@ export interface FeeInvoice {
   error?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+// --- Compliance (step 11): AML/CFT, complaints, regulatory reports, data protection --------------------------
+/** Common shape of compliance records; the rest is kept as JSON. */
+export interface DocBase {
+  id: Id;
+  ref?: string;
+  smeId?: Id;
+  subject?: string;
+  status: string;
+  dueAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** One per SME (id = SME id): its AML/CFT risk rating, EDD and any freeze. */
+export interface AmlProfile extends DocBase {
+  status: 'ok' | 'edd_required' | 'frozen' | 'prohibited';
+  level: 'low' | 'medium' | 'high';
+  score: number;
+  factors: { factor: string; points: number }[];
+  policyVersion: string;
+  screening: { entity: string; name: string; result: 'clear' | 'hit' }[];
+  edd?: { sourceOfFunds: string; beneficialOwnersVerified: boolean; siteVisit?: string; notes?: string; approvedBy: string; approvedAt: string; level: AmlProfile['level'] };
+  frozen?: { reason: string; by: string; at: string; approvalId?: string };
+  ratedAt: string;
+  ratedBy: string;
+  nextReviewOn: string;
+}
+
+export interface AmlAlert extends DocBase {
+  status: 'open' | 'closed' | 'in_case';
+  rule: string;
+  severity: 'low' | 'medium' | 'high' | 'critical';
+  summary: string;
+  details: Record<string, unknown>;
+  dedupeKey: string;
+  requestId?: Id;
+  transactionId?: Id;
+  caseId?: Id;
+  closedBy?: string;
+  closeReason?: string;
+}
+
+export interface AmlCase extends DocBase {
+  status: 'open' | 'closed_no_action' | 'str_proposed' | 'str_filed';
+  alertIds: Id[];
+  openedBy: string;
+  notes: { by: string; at: string; text: string }[];
+  str?: { grounds: string; freeze: boolean; approvalId: string; proposedBy: string; approvedBy?: string; filedAt?: string; emlcuRef?: string };
+  closedBy?: string;
+  closeReason?: string;
+}
+
+export interface Complaint extends DocBase {
+  status: 'open' | 'in_progress' | 'resolved' | 'reopened' | 'closed';
+  raisedBy: string;
+  raisedByPhone?: string;
+  category: string;
+  title: string;
+  description: string;
+  lang: 'en' | 'ar';
+  relatedReference?: string;
+  level: 1 | 2;
+  assignee?: string;
+  events: { at: string; by: string; kind: 'received' | 'acknowledged' | 'note' | 'response' | 'resolved' | 'reopened' | 'closed' | 'assigned'; text?: string; visibleToCustomer: boolean }[];
+  acknowledgedAt?: string;
+  resolvedAt?: string;
+  outcome?: 'upheld' | 'partially_upheld' | 'not_upheld';
+  remedy?: string;
+  overdueFlagged?: boolean;
+}
+
+export interface RegulatoryReport extends DocBase {
+  status: 'draft' | 'pending_approval' | 'approved' | 'submitted';
+  type: 'fra_portfolio' | 'fra_complaints' | 'aml_summary' | 'outsourcing_register';
+  period: string;
+  data: Record<string, unknown>;
+  hash: string;
+  generatedBy: string;
+  approvalId?: string;
+  approvedBy?: string;
+  approvedAt?: string;
+  submittedBy?: string;
+  submittedAt?: string;
+  submissionRef?: string;
+}
+
+export interface Consent extends DocBase {
+  status: 'granted' | 'withdrawn';
+  purpose: 'privacy_notice' | 'credit_bureau' | 'marketing' | 'data_sharing_banks';
+  version: string;
+  channel: string;
+}
+
+export interface DataRequest extends DocBase {
+  status: 'open' | 'completed' | 'refused' | 'erasure_pending_approval';
+  type: 'access' | 'correction' | 'erasure' | 'objection';
+  details: string;
+  phone?: string;
+  response?: string;
+  export?: Record<string, unknown>;
+  handledBy?: string;
+  closedAt?: string;
+  overdueFlagged?: boolean;
+}
+
+export interface DataBreach extends DocBase {
+  status: 'open' | 'pdpc_notified' | 'closed';
+  discoveredAt: string;
+  description: string;
+  dataCategories: string[];
+  recordsAffected: number;
+  containment: string;
+  reportedBy: string;
+  pdpcNotifiedAt?: string;
+  pdpcRef?: string;
+  customersNotifiedAt?: string;
+  closedAt?: string;
+  lessons?: string;
+  overdueFlagged?: boolean;
+}
+
+/** FRA Decree 141 outsourcing register entry. */
+export interface Vendor extends DocBase {
+  status: 'active' | 'retired';
+  name: string;
+  service: string;
+  dataCategories: string[];
+  storesCustomerData: boolean;
+  location: { country: string; city?: string };
+  critical: boolean;
+  contractStart?: string;
+  contractEnd?: string;
+  fraNotifiedOn?: string;
+  exitPlan?: string;
 }

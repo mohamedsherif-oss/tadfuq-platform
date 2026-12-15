@@ -32,6 +32,9 @@ export type ConcentrationCheck = (buyer: Counterparty, advancePiastres: number, 
 export class FactoringService {
   private concentration?: ConcentrationCheck;
   setConcentrationCheck(c: ConcentrationCheck) { this.concentration = c; }
+  /** Company-level holds (AML/CFT): any reason stops new offers. */
+  private smeCheck?: (smeId: string) => Promise<string[]>;
+  setSmeCheck(c: (smeId: string) => Promise<string[]>) { this.smeCheck = c; }
 
   constructor(
     private readonly store: Store,
@@ -128,6 +131,8 @@ export class FactoringService {
   }
 
   async createOffer(sme: Sme, invoiceIds: string[], today: string, actor: string, route: CollectionRoute = 'undisclosed'): Promise<OfferResult> {
+    const held = this.smeCheck ? await this.smeCheck(sme.id) : [];
+    if (held.length) throw unprocessable(held[0]);
     if (!invoiceIds.length) throw unprocessable('Select at least one invoice');
     const assessments = await this.assess(sme, invoiceIds, today, actor, route);
     const ok = assessments.filter((a) => a.eligible);

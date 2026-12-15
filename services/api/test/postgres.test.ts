@@ -44,6 +44,20 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('PostgreSQL guarantees', () => {
     await store.close();
   });
 
+  it('keeps consents append-only and an approved report frozen', async () => {
+    const store = PgStore.connect(await freshPgUrl(), new FieldCipher(DEV_ONLY_KEY), 2);
+    const at = new Date().toISOString();
+    const c = { id: store.newId(), subject: 's1', status: 'granted' as const, purpose: 'marketing' as const, version: 'v1', channel: 'web', createdAt: at, updatedAt: at };
+    await store.consents.put(c);
+    await expect(store.consents.put({ ...c, status: 'withdrawn' })).rejects.toThrow(/append-only/);
+    const r = { id: store.newId(), ref: 'RPT-X', status: 'approved' as const, type: 'fra_portfolio' as const, period: '2026-11', data: { a: 1 }, hash: 'h', generatedBy: 'g', createdAt: at, updatedAt: at };
+    await store.reports.put(r);
+    await expect(store.reports.put({ ...r, data: { a: 2 } })).rejects.toThrow(/approved report cannot be changed/);
+    await store.reports.put({ ...r, status: 'submitted' as never, submissionRef: 'FRA-1' } as never);
+    expect((await store.reports.get(r.id))!.status).toBe('submitted');
+    await store.close();
+  });
+
   it('rolls back every write in a failed transaction', async () => {
     const store = PgStore.connect(await freshPgUrl(), new FieldCipher(DEV_ONLY_KEY), 2);
     await expect(store.transaction(async () => {

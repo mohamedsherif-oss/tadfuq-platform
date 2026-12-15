@@ -29,6 +29,10 @@ import { OnboardingService, type OwnerInput } from './modules/onboarding/onboard
 import { BuyerService } from './modules/buyers/buyer-service.js';
 import { CashflowService } from './modules/cashflow/cashflow-service.js';
 import { AccountingService } from './modules/accounting/accounting-service.js';
+import { AmlService } from './modules/compliance/aml-service.js';
+import { assertCategory, COMPLAINT_CATEGORIES, ComplaintsService } from './modules/compliance/complaints-service.js';
+import { assertCustomer, PrivacyService } from './modules/compliance/privacy-service.js';
+import { ReportsService } from './modules/compliance/reports-service.js';
 import type { AccountingSystem } from './adapters/accounting.js';
 import { FundingService } from './modules/funding/funding-service.js';
 import { CreditReviewService, reviewView } from './modules/credit/credit-review-service.js';
@@ -114,8 +118,15 @@ export function buildApp(deps: Deps): FastifyInstance {
   const cashflow = new CashflowService({ store: deps.store, client: deps.forecast, sms: deps.sms, policy: deps.config.cashflow, positionOf: (r) => ops.positionOf(r), today: deps.today });
   const accounting = new AccountingService({ store: deps.store, gl: deps.accounting, loanCore: deps.loanCore, policy: deps.config.accounting, today: deps.today });
   const funding = new FundingService({ store: deps.store, approvals, ops, sms: deps.sms, email: deps.email, policy: credit, today: deps.today });
-  ops.setAllocator((r, pending) => funding.chooseLine(r, pending));
+  const aml = new AmlService({ store: deps.store, screening: deps.screening, approvals, policy: deps.config.compliance.aml, today: deps.today });
+  const complaints = new ComplaintsService({ store: deps.store, sms: deps.sms, policy: deps.config.compliance.complaints, today: deps.today });
+  const privacy = new PrivacyService({ store: deps.store, approvals, policy: deps.config.compliance.privacy, today: deps.today });
+  const reports = new ReportsService({ store: deps.store, approvals, aml, complaints, portfolio: () => funding.portfolio() });
+  // Compliance holds come first: a held company gets no offers, payouts or supplier payments.
+  ops.setAllocator(async (r, pending) => ((await aml.holdReasons(r.smeId)).length ? { reason: 'Held by compliance' } : funding.chooseLine(r, pending)));
   factoring.setConcentrationCheck((buyer, advance, pending) => funding.concentrationReasons(buyer, advance, pending));
+  factoring.setSmeCheck((smeId) => aml.holdReasons(smeId));
+  supplierPayments.setSmeCheck((smeId) => aml.holdReasons(smeId));
   const reviews = new CreditReviewService({
     store: deps.store, kv: deps.kv, bureau: deps.bureau, storage: deps.storage, approvals, credit, onboarding: deps.config.onboarding,
     today: deps.today, notify: (smeId, en, ar) => onboarding.notifyCompany(smeId, en, ar),
@@ -918,6 +929,184 @@ export function buildApp(deps: Deps): FastifyInstance {
     const { pdf, number } = await accounting.feeInvoicePdf(sme.id, (req.params as { invoiceId: string }).invoiceId);
     return reply.header('content-type', 'application/pdf').header('content-disposition', `attachment; filename="${number.replace(/[^A-Za-z0-9_-]/g, '-')}.pdf"`).send(pdf);
   });
+
+  // --- Compliance: AML/CFT (step 11). Staff only: nothing here is ever shown to customers. --------------------
+  const smeIdParam = (req: FastifyRequest) => (req.params as { smeId: string }).smeId;
+  const idParam = (req: FastifyRequest) => (req.params as { id: string }).id;
+
+  app.get('/compliance/aml/profiles/:smeId', async (req) => {
+    authorize(req, 'aml.review');
+    return (await aml.profile(smeIdParam(req))) ?? aml.rate(smeIdParam(req), actor(req));
+  });
+  app.post('/compliance/aml/profiles/:smeId/rate', async (req) => { authorize(req, 'aml.review'); return aml.rate(smeIdParam(req), actor(req)); });
+  app.post('/compliance/aml/profiles/:smeId/edd', async (req, reply) => {
+    const p = authorize(req, 'aml.review');
+    const b = z.object({ sourceOfFunds: z.string().min(10).max(2000), beneficialOwnersVerified: z.boolean(), siteVisit: z.string().max(2000).optional(), notes: z.string().max(4000).optional() }).parse(req.body);
+    return reply.status(202).send(await aml.proposeEdd(p, smeIdParam(req), b));
+  });
+  app.post('/compliance/aml/profiles/:smeId/freeze', async (req, reply) => {
+    const p = authorize(req, 'aml.review');
+    const b = z.object({ freeze: z.boolean(), reason: z.string().min(10).max(2000) }).parse(req.body);
+    return reply.status(202).send(await aml.proposeFreeze(p, smeIdParam(req), b.freeze, b.reason));
+  });
+  app.get('/compliance/aml/alerts', async (req) => {
+    authorize(req, 'aml.alerts');
+    const { status } = z.object({ status: z.enum(['open', 'closed', 'in_case']).optional() }).parse(req.query);
+    return aml.alerts(status);
+  });
+  app.post('/compliance/aml/alerts/:id/close', async (req) => {
+    const p = authorize(req, 'aml.alerts');
+    return aml.closeAlert(p, idParam(req), z.object({ reason: z.string().min(10).max(2000) }).parse(req.body).reason);
+  });
+  app.post('/compliance/aml/run', async (req) => {
+    authorize(req, 'aml.review');
+    return { screening: await aml.screenAll(), monitoring: await aml.monitor() };
+  });
+  app.get('/compliance/aml/cases', async (req) => { authorize(req, 'aml.review'); return (await deps.store.amlCases.all()).reverse(); });
+  app.post('/compliance/aml/cases', async (req, reply) => {
+    const p = authorize(req, 'aml.review');
+    const b = z.object({ alertIds: z.array(z.string()).min(1), note: z.string().min(5).max(4000) }).parse(req.body);
+    return reply.status(201).send(await aml.openCase(p, b.alertIds, b.note));
+  });
+  app.get('/compliance/aml/cases/:id', async (req) => { authorize(req, 'aml.review'); return aml.caseOf(idParam(req)); });
+  app.post('/compliance/aml/cases/:id/notes', async (req) => {
+    const p = authorize(req, 'aml.review');
+    return aml.addNote(p, idParam(req), z.object({ text: z.string().min(2).max(4000) }).parse(req.body).text);
+  });
+  app.post('/compliance/aml/cases/:id/close', async (req) => {
+    const p = authorize(req, 'aml.review');
+    return aml.closeCase(p, idParam(req), z.object({ reason: z.string().min(10).max(2000) }).parse(req.body).reason);
+  });
+  app.post('/compliance/aml/cases/:id/str', async (req, reply) => {
+    const p = authorize(req, 'aml.review');
+    const b = z.object({ grounds: z.string().min(20).max(8000), freeze: z.boolean().default(false) }).parse(req.body);
+    return reply.status(202).send(await aml.proposeStr(p, idParam(req), b.grounds, b.freeze));
+  });
+  app.post('/compliance/aml/cases/:id/str-reference', async (req) => {
+    const p = authorize(req, 'aml.review');
+    return aml.recordEmlcuRef(p, idParam(req), z.object({ emlcuRef: z.string().min(3).max(100) }).parse(req.body).emlcuRef);
+  });
+
+  // --- Complaints ---------------------------------------------------------------------------------------------
+  app.post('/smes/:smeId/complaints', async (req, reply) => {
+    const sme = await smeFor(req, 'complaints.create');
+    const b = z.object({ category: z.enum(COMPLAINT_CATEGORIES), title: z.string().min(3).max(200), description: z.string().min(10).max(5000),
+      lang, relatedReference: z.string().max(40).optional() }).parse(req.body);
+    assertCategory(b.category);
+    return reply.status(201).send(await complaints.create(sme.id, principalOf(req), b));
+  });
+  app.get('/smes/:smeId/complaints', async (req) => { const sme = await smeFor(req, 'complaints.read'); return complaints.forSme(sme.id); });
+  app.post('/smes/:smeId/complaints/:id/reopen', async (req) => {
+    const sme = await smeFor(req, 'complaints.create');
+    return complaints.reopen(sme.id, principalOf(req), idParam(req), z.object({ reason: z.string().min(5).max(2000) }).parse(req.body).reason);
+  });
+  app.post('/smes/:smeId/complaints/:id/close', async (req) => {
+    const sme = await smeFor(req, 'complaints.create');
+    return complaints.closeByCustomer(sme.id, principalOf(req), idParam(req));
+  });
+  app.get('/complaints', async (req) => {
+    const p = authorize(req, 'complaints.read');
+    if (p.realm !== 'staff') throw notFound('Route');
+    const { status } = z.object({ status: z.string().optional() }).parse(req.query);
+    return complaints.register(status);
+  });
+  app.get('/complaints/:id', async (req) => {
+    const p = authorize(req, 'complaints.read');
+    if (p.realm !== 'staff') throw notFound('Route');
+    return complaints.get(idParam(req));
+  });
+  app.post('/complaints/:id/assign', async (req) => {
+    const p = authorize(req, 'complaints.handle');
+    return complaints.assign(p, idParam(req), z.object({ assignee: z.string().min(2).max(120) }).parse(req.body).assignee);
+  });
+  app.post('/complaints/:id/notes', async (req) => {
+    const p = authorize(req, 'complaints.handle');
+    const b = z.object({ text: z.string().min(2).max(5000), toCustomer: z.boolean().default(false) }).parse(req.body);
+    return complaints.note(p, idParam(req), b.text, b.toCustomer);
+  });
+  app.post('/complaints/:id/resolve', async (req) => {
+    const p = authorize(req, 'complaints.handle');
+    const b = z.object({ outcome: z.enum(['upheld', 'partially_upheld', 'not_upheld']), response: z.string().min(10).max(5000), remedy: z.string().max(2000).optional() }).parse(req.body);
+    return complaints.resolve(p, idParam(req), b.outcome, b.response, b.remedy);
+  });
+
+  // --- Regulatory reports (maker-checker, frozen once approved) ---------------------------------------------
+  const reportTypes = z.enum(['fra_portfolio', 'fra_complaints', 'aml_summary', 'outsourcing_register']);
+  app.post('/compliance/reports', async (req, reply) => {
+    authorize(req, 'reports.manage');
+    const b = z.object({ type: reportTypes, period: z.string().min(7).max(10) }).parse(req.body);
+    return reply.status(201).send(await reports.generate(actor(req), b.type, b.period));
+  });
+  app.get('/compliance/reports', async (req) => { authorize(req, 'reports.manage'); return reports.list(); });
+  app.get('/compliance/reports/:id', async (req) => { authorize(req, 'reports.manage'); return reports.get(idParam(req)); });
+  app.get('/compliance/reports/:id/csv', async (req, reply) => {
+    authorize(req, 'reports.manage');
+    const r = await reports.get(idParam(req));
+    return reply.header('content-type', 'text/csv; charset=utf-8').header('content-disposition', `attachment; filename="${r.ref}.csv"`).send(reports.csv(r));
+  });
+  app.post('/compliance/reports/:id/submit-for-approval', async (req, reply) => {
+    const p = authorize(req, 'reports.manage');
+    return reply.status(202).send(await reports.submitForApproval(p, idParam(req)));
+  });
+  app.post('/compliance/reports/:id/submitted', async (req) => {
+    const p = authorize(req, 'reports.manage');
+    return reports.markSubmitted(p, idParam(req), z.object({ submissionRef: z.string().min(2).max(100) }).parse(req.body).submissionRef);
+  });
+
+  // --- Data protection (Law 151/2020) -------------------------------------------------------------------------
+  app.get('/me/consents', async (req) => { const p = principalOf(req); assertCustomer(p); return privacy.consents(p.subject); });
+  app.post('/me/consents', async (req, reply) => {
+    const p = principalOf(req); assertCustomer(p);
+    const b = z.object({ purpose: z.enum(['privacy_notice', 'credit_bureau', 'marketing', 'data_sharing_banks']), granted: z.boolean(), version: z.string().min(1).max(40),
+      channel: z.enum(['web', 'mobile', 'api']).default('web') }).parse(req.body);
+    return reply.status(201).send(await privacy.recordConsent(p, b.purpose, b.granted, b.version, b.channel));
+  });
+  app.post('/me/data-requests', async (req, reply) => {
+    const p = principalOf(req); assertCustomer(p);
+    const b = z.object({ type: z.enum(['access', 'correction', 'erasure', 'objection']), details: z.string().min(3).max(4000) }).parse(req.body);
+    return reply.status(201).send(await privacy.request(p, b.type, b.details));
+  });
+  app.get('/me/data-requests', async (req) => { const p = principalOf(req); assertCustomer(p); return privacy.mine(p.subject); });
+  app.get('/me/data-requests/:id/export', async (req, reply) => {
+    const p = principalOf(req); assertCustomer(p);
+    const data = await privacy.exportOf(p.subject, idParam(req));
+    await deps.store.audit.append({ actor: p.subject, action: 'privacy.export_downloaded', entity: 'data_request', entityId: idParam(req), details: {} });
+    return reply.header('content-disposition', 'attachment; filename="tadfuq-my-data.json"').send(data);
+  });
+  app.get('/compliance/data-requests', async (req) => { authorize(req, 'privacy.manage'); return privacy.queue(); });
+  app.post('/compliance/data-requests/:id/complete', async (req) => {
+    const p = authorize(req, 'privacy.manage');
+    return privacy.complete(p, idParam(req), z.object({ response: z.string().min(5).max(4000) }).parse(req.body).response);
+  });
+  app.post('/compliance/data-requests/:id/refuse', async (req) => {
+    const p = authorize(req, 'privacy.manage');
+    return privacy.refuse(p, idParam(req), z.object({ response: z.string().min(10).max(4000) }).parse(req.body).response);
+  });
+  app.post('/compliance/data-requests/:id/erasure', async (req) => { const p = authorize(req, 'privacy.manage'); return privacy.decideErasure(p, idParam(req)); });
+  app.get('/compliance/breaches', async (req) => { authorize(req, 'privacy.manage'); return privacy.breaches(); });
+  app.post('/compliance/breaches', async (req, reply) => {
+    const p = authorize(req, 'privacy.manage');
+    const b = z.object({ discoveredAt: z.string().datetime(), description: z.string().min(10).max(8000), dataCategories: z.array(z.string()).min(1),
+      recordsAffected: z.number().int().min(0), containment: z.string().min(5).max(4000) }).parse(req.body);
+    return reply.status(201).send(await privacy.recordBreach(p, b));
+  });
+  app.post('/compliance/breaches/:id', async (req) => {
+    const p = authorize(req, 'privacy.manage');
+    const b = z.object({ pdpcRef: z.string().max(100).optional(), customersNotified: z.boolean().optional(), close: z.boolean().optional(), lessons: z.string().max(4000).optional() }).parse(req.body);
+    return privacy.updateBreach(p, idParam(req), b);
+  });
+  app.get('/compliance/vendors', async (req) => { authorize(req, 'outsourcing.read'); return privacy.vendors(); });
+  app.post('/compliance/vendors', async (req, reply) => {
+    const p = authorize(req, 'outsourcing.manage');
+    const b = z.object({
+      id: z.string().optional(), name: z.string().min(2).max(120), service: z.string().min(2).max(200), dataCategories: z.array(z.string()).default([]),
+      storesCustomerData: z.boolean(), location: z.object({ country: z.string().length(2), city: z.string().max(60).optional() }), critical: z.boolean(),
+      contractStart: isoDay.optional(), contractEnd: isoDay.optional(), fraNotifiedOn: isoDay.optional(), exitPlan: z.string().max(4000).optional(),
+      status: z.enum(['active', 'retired']).optional(),
+    }).parse(req.body);
+    return reply.status(202).send(await privacy.proposeVendor(p, b));
+  });
+  app.get('/compliance/data-residency', async (req) => { authorize(req, 'outsourcing.read'); return privacy.residency(); });
 
   // --- Audit (the digital record) ---------------------------------------------------------------
   app.get('/audit', async (req) => { authorize(req, 'audit.read'); return deps.store.audit.all(); });

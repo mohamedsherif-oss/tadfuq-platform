@@ -17,6 +17,7 @@ export async function seedDemo(deps: Deps): Promise<{ smeId: string }> {
   deps.eta.setDocuments(docs);
 
   await seedFunding(deps, today);
+  await seedVendors(deps);
   const existing = await deps.store.smes.byTaxNo(DEMO.sme.taxRegistrationNo);
   if (existing) return { smeId: existing.id };   // already seeded (PostgreSQL keeps data between runs)
 
@@ -54,4 +55,19 @@ async function seedFunding(deps: Deps, today: string) {
     covenants: { maxPar30Bps: 500, maxSingleBuyerShareBps: 2_500, maxLeverage: 9, shareTestsFromPiastres: 20_000_000 * 100 },
     startsOn: addDays(today, -30), maturesOn: addDays(today, 700), status: 'active', priority: 100, createdAt: new Date().toISOString(),
   });
+}
+
+/** The outsourcing register (FRA Decree 141) as planned; dates and notifications are filled in as contracts are signed. */
+async function seedVendors(deps: Deps) {
+  if ((await deps.store.vendors.all()).length) return;
+  const at = new Date().toISOString();
+  const v = (name: string, service: string, dataCategories: string[], critical: boolean, city = 'Cairo') => deps.store.vendors.put({
+    id: deps.store.newId(), status: 'active', name, service, dataCategories, storesCustomerData: dataCategories.length > 0,
+    location: { country: 'EG', city }, critical, createdAt: at, updatedAt: at,
+  });
+  await v('Huawei Cloud (Cairo region)', 'Hosting of the platform and databases', ['all customer data'], true);
+  await v('Cequens', 'SMS one-time codes and notices', ['mobile numbers', 'message text'], false);
+  await v('Valify or Digified (to choose)', 'eKYC and e-signature (FRA Decree 140)', ['ID documents', 'selfies', 'signatures'], true);
+  await v('I-Score', 'Credit bureau reports', ['company and owner identifiers', 'credit history'], true);
+  await v('e-finance (FRA factoring registry)', 'Invoice check and freeze (FRA Decision 51/2026)', ['invoice identifiers'], true);
 }

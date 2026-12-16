@@ -74,17 +74,25 @@ export function Logo() {
   );
 }
 
-export interface NavItem { to: string; label: Key; end?: boolean }
+/** A menu entry: a translated label, or `text` as given (company names). */
+export interface NavItem { to: string; label: Key; text?: string; end?: boolean }
 
 export function Layout({ nav, switcher, user, onSignOut, children, area }: {
   nav: NavItem[]; switcher?: ReactNode; user?: string; onSignOut: () => void; children: ReactNode; area: Key;
 }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open]);
+  const hasNav = nav.length > 0;
   return (
     <div className="layout">
       <header className="topbar">
-        <button className="btn ghost menu" aria-label={t('nav.menu')} aria-expanded={open} onClick={() => setOpen(!open)}>☰</button>
+        {hasNav && <button className="btn ghost menu" aria-label={t('nav.menu')} aria-expanded={open} aria-controls="side-nav" onClick={() => setOpen(!open)}>☰</button>}
         <div className="brand"><Logo /> <span>{t('app.name')}</span> <small className="muted">{t(area)}</small></div>
         <div className="grow" />
         {switcher}
@@ -93,9 +101,16 @@ export function Layout({ nav, switcher, user, onSignOut, children, area }: {
         <Button variant="ghost" onClick={onSignOut}>{t('nav.signOut')}</Button>
       </header>
       <div className="body">
-        <nav className={open ? 'side open' : 'side'} aria-label={t('nav.main')} onClick={() => setOpen(false)}>
-          {nav.map((n) => <NavLink key={n.to} to={n.to} end={n.end}>{t(n.label)}</NavLink>)}
-        </nav>
+        {hasNav && open && <button type="button" className="scrim" aria-label={t('common.close')} onClick={() => setOpen(false)} />}
+        {hasNav && (
+          <nav id="side-nav" className={open ? 'side open' : 'side'} aria-label={t('nav.main')}>
+            <div className="side-head">
+              <span className="brand"><Logo /> <span>{t('app.name')}</span></span>
+              <button type="button" className="btn ghost" aria-label={t('common.close')} onClick={() => setOpen(false)}>✕</button>
+            </div>
+            {nav.map((n) => <NavLink key={n.to} to={n.to} end={n.end} onClick={() => setOpen(false)}>{n.text ?? t(n.label)}</NavLink>)}
+          </nav>
+        )}
         <main>{children}</main>
       </div>
     </div>

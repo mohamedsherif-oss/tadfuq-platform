@@ -87,8 +87,17 @@ function Shell({ auth, area, nav, children }: { auth: Auth; area: Parameters<typ
   const many = me.companies.length + me.buyers.length + me.banks.length > 1;
   const go = useNavigate();
   const { t } = useI18n();
+  // Pages outside one company (My account, a new application, Buyer and Bank portals) list every
+  // place the person can go, so the menu is never empty.
+  const menu: NavItem[] = nav.length ? nav : [
+    ...me.companies.map((c) => ({ to: `/sme/${c.smeId}`, label: 'area.sme' as const, text: c.legalName ?? t('area.sme') })),
+    ...me.buyers.map((b) => ({ to: `/buyer/${b.counterpartyId}`, label: 'area.buyer' as const, text: `${b.legalName ?? ''} · ${t('area.buyer')}` })),
+    ...me.banks.map((b) => ({ to: `/bank/${b.bankId}`, label: 'area.bank' as const, text: `${b.name ?? ''} · ${t('area.bank')}` })),
+    ...(me.companies.length ? [] : [{ to: '/apply', label: 'apply.title' as const }]),
+    { to: '/account', label: 'nav.account' as const },
+  ];
   return (
-    <Layout area={area} nav={nav} user={auth.displayName ?? me.username} onSignOut={auth.signOut}
+    <Layout area={area} nav={menu} user={auth.displayName ?? me.username} onSignOut={auth.signOut}
       switcher={many ? <Button variant="ghost" onClick={() => go('/')}>{t('nav.switch')}</Button> : undefined}>
       {children}
     </Layout>

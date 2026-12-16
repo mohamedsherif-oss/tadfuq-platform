@@ -53,7 +53,9 @@ export async function freshPgUrl(): Promise<string> {
   const url = withSearchPath(PG_URL!, schema);
   const admin = new (await import('pg')).default.Client({ connectionString: PG_URL });
   await admin.connect();
-  await admin.query('CREATE EXTENSION IF NOT EXISTS pgcrypto');
+  // Test files run in parallel: a lock stops two of them creating the extension at once.
+  await admin.query('SELECT pg_advisory_lock(7310)');
+  try { await admin.query('CREATE EXTENSION IF NOT EXISTS pgcrypto'); } finally { await admin.query('SELECT pg_advisory_unlock(7310)'); }
   await admin.query(`CREATE SCHEMA ${schema}`);
   await admin.end();
   await migrate(url);

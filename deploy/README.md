@@ -27,7 +27,7 @@ The script prints the addresses and the site password when it finishes.
 | `demo` (default) | Pick a demo persona; the whole site sits behind one password | Investor and partner demos |
 | `staging` | Keycloak: customers use a password and a second step, staff use a password and an authenticator app | Testing real sign-in and roles |
 
-Add `--with-fineract` to run the Fineract loan core as well (then run `infra/fineract/setup.sh`, put the ids in `deploy/.env` and set `LOAN_CORE=fineract`).
+Add `--with-website` to also serve the public website (`site/index.html`) at `<domain>` and `www.<domain>`; point the domain's `@` record at the server first. Add `--with-fineract` to run the Fineract loan core as well (then run `infra/fineract/setup.sh`, put the ids in `deploy/.env` and set `LOAN_CORE=fineract`).
 
 ## Day to day
 

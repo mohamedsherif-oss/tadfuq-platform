@@ -12,3 +12,4 @@ RUN npx vite build --mode portal && npx vite build --mode backoffice
 FROM caddy:2-alpine
 COPY --from=build /web/dist/portal /srv/portal
 COPY --from=build /web/dist/backoffice /srv/backoffice
+COPY site/ /srv/site

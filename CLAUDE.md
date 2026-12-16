@@ -29,6 +29,7 @@ services/api/       TypeScript, Node 22, Fastify 5, Zod. Domain logic and HTTP A
 web/               React + Vite + TypeScript: portal (SME, Buyer, Partner Bank; customers realm, :5173) and backoffice (staff realm, :5174),
                     EN/AR with RTL, shared i18n/API/UI in src/shared; see web/README.md
 services/forecast/  Python, FastAPI, NumPy. Monte Carlo cash-flow forecast (model "mc-delay-v0.1")
+site/               public website (EN/AR, one page) linking to the customer and employee portals
 deploy/             one-server install (demo/staging): docker-compose.prod.yml, Caddy gateway, install.sh, backup.sh
 db/migrations/      PostgreSQL schema (001_init, 002_foundation, 003_onboarding, 004_credit, 005_factoring_core, 006_buyer_portal, 007_funding, 008_payments_cashflow, 009_accounting, 010_compliance). Never edit one that has run: add a new file
 infra/keycloak/     the two realms (tadfuq-customers, tadfuq-staff), imported on start

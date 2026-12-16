@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Installs (or updates) Tadfuq on one Ubuntu server with Docker.
 #
-#   sudo deploy/install.sh --domain tadfuq.example.com --email you@example.com [--mode demo|staging] [--with-fineract]
+#   sudo deploy/install.sh --domain tadfuq.example.com --email you@example.com [--mode demo|staging] [--with-fineract] [--with-website]
+#
+# --with-website also serves the public website (site/) at <domain> and www.<domain>: point those at this server first.
 #
 # Before running: point three DNS A records at this server: app.<domain>, admin.<domain>, auth.<domain>.
 #   demo     everything seeded with a fictional SME; sign in by picking a persona; whole site behind a password
@@ -10,13 +12,14 @@
 # Real customer data must stay in Egypt (FRA Decree 139): use these modes only on a server outside Egypt.
 set -euo pipefail
 
-MODE=demo; DOMAIN=""; EMAIL=""; FINERACT=no
+MODE=demo; DOMAIN=""; EMAIL=""; FINERACT=no; WEBSITE=no
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --domain) DOMAIN="$2"; shift 2 ;;
     --email) EMAIL="$2"; shift 2 ;;
     --mode) MODE="$2"; shift 2 ;;
     --with-fineract) FINERACT=yes; shift ;;
+    --with-website) WEBSITE=yes; shift ;;
     -h|--help) sed -n 2,12p "$0"; exit 0 ;;
     *) echo "Unknown option: $1"; exit 1 ;;
   esac
@@ -143,6 +146,15 @@ fi
 }
 "
   done
+  if [[ "$WEBSITE" == yes ]]; then
+    echo "$DOMAIN, www.$DOMAIN {
+	import common
+	root * /srv/site
+	try_files {path} /index.html
+	file_server
+}
+"
+  fi
   if [[ "$MODE" == staging ]]; then
     echo "auth.$DOMAIN {
 	import common
@@ -175,8 +187,9 @@ install -m 0755 "$HERE/backup.sh" /usr/local/bin/tadfuq-backup
 echo "0 2 * * * root /usr/local/bin/tadfuq-backup $HERE >> /var/log/tadfuq-backup.log 2>&1" > /etc/cron.d/tadfuq-backup
 
 say "Done"
-echo "  SME, Buyer and Bank portal:  https://app.$DOMAIN"
-echo "  Back office:                 https://admin.$DOMAIN"
+[[ "$WEBSITE" == yes ]] && echo "  Public website:              https://$DOMAIN"
+echo "  Customer portal:             https://app.$DOMAIN"
+echo "  Employee portal:             https://admin.$DOMAIN"
 if [[ "$MODE" == demo ]]; then
   echo "  Site password:               $DEMO_USER / $DEMO_PASSWORD   (then pick a demo persona)"
 else

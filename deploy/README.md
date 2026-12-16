@@ -5,7 +5,7 @@ One script sets up the whole platform on one Ubuntu server with Docker. It runs 
 ## Before you start
 
 - A server with Ubuntu 22.04 or 24.04: 2 vCPU and 4 GB RAM for demo, 4 vCPU and 8 GB for staging (+3 GB with Fineract).
-- A domain. Point three DNS **A records** at the server's IP: `app.<domain>`, `admin.<domain>`, `auth.<domain>`.
+- A domain. Point DNS **A records** at the server's IP for `<domain>` (`@`), `app`, `admin` and `auth`, and make `www` a CNAME to `<domain>`. The public website (`site/`) is served at `<domain>` and `www`; the customer portal at `app`, the employee portal at `admin`.
 - Access to this private repository from the server (a GitHub deploy key, or `gh auth login`).
 
 **Data residency:** these modes run with fictional data and simulated partners. Real customers' data may only be stored in Egypt (FRA Decree 139). Production (step 13) goes to Huawei Cloud Cairo and needs Cequens, Odoo and the partner contracts.
@@ -27,7 +27,7 @@ The script prints the addresses and the site password when it finishes.
 | `demo` (default) | Pick a demo persona; the whole site sits behind one password | Investor and partner demos |
 | `staging` | Keycloak: customers use a password and a second step, staff use a password and an authenticator app | Testing real sign-in and roles |
 
-Add `--with-website` to also serve the public website (`site/index.html`) at `<domain>` and `www.<domain>`; point the domain's `@` record at the server first. Add `--with-fineract` to run the Fineract loan core as well (then run `infra/fineract/setup.sh`, put the ids in `deploy/.env` and set `LOAN_CORE=fineract`).
+Add `--no-website` if the public website lives on another host. Add `--with-fineract` to run the Fineract loan core as well (then run `infra/fineract/setup.sh`, put the ids in `deploy/.env` and set `LOAN_CORE=fineract`).
 
 ## Day to day
 

@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 # Installs (or updates) Tadfuq on one Ubuntu server with Docker.
 #
-#   sudo deploy/install.sh --domain tadfuq.example.com --email you@example.com [--mode demo|staging] [--with-fineract] [--with-website]
+#   sudo deploy/install.sh --domain tadfuq.example.com --email you@example.com [--mode demo|staging] [--with-fineract] [--no-website]
 #
-# --with-website also serves the public website (site/) at <domain> and www.<domain>: point those at this server first.
+# The public website (site/) is served at <domain> and www.<domain>; --no-website leaves those to another host.
 #
-# Before running: point three DNS A records at this server: app.<domain>, admin.<domain>, auth.<domain>.
+# Before running: point DNS at this server: A records for <domain> (@), app, admin and auth; www as a CNAME to <domain>.
 #   demo     everything seeded with a fictional SME; sign in by picking a persona; whole site behind a password
 #   staging  real Keycloak sign-in (customers: password + second step; staff: password + authenticator app);
 #            partner systems (ETA, bank, I-Score, eKYC, Odoo) still simulated
 # Real customer data must stay in Egypt (FRA Decree 139): use these modes only on a server outside Egypt.
 set -euo pipefail
 
-MODE=demo; DOMAIN=""; EMAIL=""; FINERACT=no; WEBSITE=no
+MODE=demo; DOMAIN=""; EMAIL=""; FINERACT=no; WEBSITE=yes
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --domain) DOMAIN="$2"; shift 2 ;;
@@ -20,6 +20,7 @@ while [[ $# -gt 0 ]]; do
     --mode) MODE="$2"; shift 2 ;;
     --with-fineract) FINERACT=yes; shift ;;
     --with-website) WEBSITE=yes; shift ;;
+    --no-website) WEBSITE=no; shift ;;
     -h|--help) sed -n 2,12p "$0"; exit 0 ;;
     *) echo "Unknown option: $1"; exit 1 ;;
   esac
@@ -67,11 +68,14 @@ fi
 
 say "Checking DNS"
 IP=$(curl -fsS4 --max-time 10 https://api.ipify.org || true)
-for h in app admin auth; do
-  R=$(getent ahostsv4 "$h.$DOMAIN" | awk 'NR==1{print $1}')
-  if [[ -z "$R" ]]; then echo "  $h.$DOMAIN does not resolve yet: HTTPS for it will start once it does"
-  elif [[ -n "$IP" && "$R" != "$IP" ]]; then echo "  $h.$DOMAIN points to $R, but this server is $IP"
-  else echo "  $h.$DOMAIN ok"; fi
+HOSTS="app admin auth"; [[ "$WEBSITE" == yes ]] && HOSTS="@ www $HOSTS"
+for h in $HOSTS; do
+  [[ "$h" == "@" ]] && h="" || h="$h."
+  h="${h%.}"; fq="${h:+$h.}$DOMAIN"
+  R=$(getent ahostsv4 "$fq" | awk 'NR==1{print $1}')
+  if [[ -z "$R" ]]; then echo "  $fq does not resolve yet: HTTPS for it will start once it does"
+  elif [[ -n "$IP" && "$R" != "$IP" ]]; then echo "  $fq points to $R, but this server is $IP"
+  else echo "  $fq ok"; fi
 done
 
 rnd() { openssl rand -base64 "$1" | tr -d '/+=\n' | cut -c1-"$2"; }

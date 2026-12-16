@@ -63,7 +63,7 @@ if command -v ufw >/dev/null; then
 fi
 
 say "Checking DNS"
-IP=$(curl -fsS4 https://api.ipify.org || true)
+IP=$(curl -fsS4 --max-time 10 https://api.ipify.org || true)
 for h in app admin auth; do
   R=$(getent ahostsv4 "$h.$DOMAIN" | awk 'NR==1{print $1}')
   if [[ -z "$R" ]]; then echo "  $h.$DOMAIN does not resolve yet: HTTPS for it will start once it does"

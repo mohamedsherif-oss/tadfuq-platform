@@ -29,6 +29,7 @@ services/api/       TypeScript, Node 22, Fastify 5, Zod. Domain logic and HTTP A
 web/               React + Vite + TypeScript: portal (SME, Buyer, Partner Bank; customers realm, :5173) and backoffice (staff realm, :5174),
                     EN/AR with RTL, shared i18n/API/UI in src/shared; see web/README.md
 services/forecast/  Python, FastAPI, NumPy. Monte Carlo cash-flow forecast (model "mc-delay-v0.1")
+deploy/             one-server install (demo/staging): docker-compose.prod.yml, Caddy gateway, install.sh, backup.sh
 db/migrations/      PostgreSQL schema (001_init, 002_foundation, 003_onboarding, 004_credit, 005_factoring_core, 006_buyer_portal, 007_funding, 008_payments_cashflow, 009_accounting, 010_compliance). Never edit one that has run: add a new file
 infra/keycloak/     the two realms (tadfuq-customers, tadfuq-staff), imported on start
 infra/fineract/     one-time product and charge set-up
@@ -49,6 +50,7 @@ cd services/forecast && pip install -r requirements-dev.txt && pytest   # 5 test
 uvicorn app.main:app --port 8000                   # from services/forecast
 cd web && npm install && npm run dev:portal         # :5173 (and dev:backoffice on :5174); npm test; npm run build
 docker compose up --build                          # API :3000, worker, forecast :8000, Postgres, Redis, Keycloak :8080, Fineract :8443
+sudo deploy/install.sh --domain <d> --email <e> --mode demo|staging   # one server behind Caddy/HTTPS; see deploy/README.md
 ```
 
 Run the tests (in-memory and `test:pg`) and the typecheck before every commit. All must pass.

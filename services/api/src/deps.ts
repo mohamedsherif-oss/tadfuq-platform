@@ -4,7 +4,7 @@ import { MockEmail } from './adapters/email.js';
 import { MockESignature } from './adapters/esign.js';
 import { MockInsurer } from './adapters/insurance.js';
 import { KeycloakDirectory, MockDirectory, type UserDirectory } from './adapters/directory.js';
-import { HttpEtaClient, MockEtaClient } from './adapters/eta.js';
+import { HttpEtaClient, MockEtaClient, SimulatedEtaClient } from './adapters/eta.js';
 import { HttpForecastClient } from './adapters/forecast.js';
 import { InMemoryFactoringRegistry } from './adapters/fra-registry.js';
 import { MockIdentityProvider } from './adapters/identity.js';
@@ -37,7 +37,8 @@ export async function createDeps(config: AppConfig = loadConfig(), env: NodeJS.P
     config,
     store,
     kv,
-    eta: config.eta.mode === 'live' ? new HttpEtaClient(config.eta.identityBaseUrl, config.eta.apiBaseUrl) : new MockEtaClient(),
+    eta: config.eta.mode === 'live' ? new HttpEtaClient(config.eta.identityBaseUrl, config.eta.apiBaseUrl)
+      : config.eta.mode === 'simulated' ? new SimulatedEtaClient() : new MockEtaClient(),
     registry: new InMemoryFactoringRegistry(),
     loanCore: loanCoreFrom(env),
     payments: new MockPaymentProvider(),

@@ -102,3 +102,56 @@ export class MockEtaClient implements EtaClient {
     return docs.filter((d) => d.dateTimeIssued.slice(0, 10) >= opts.from && d.dateTimeIssued.slice(0, 10) <= opts.to);
   }
 }
+
+/**
+ * Pilot stand-in for the ETA until Tadfuq has API access: each applicant gets 18 months of
+ * plausible, deterministic e-invoices issued by its own tax number to four simulated buyers.
+ * The applicant's credentials are accepted as given (client id "invalid" still fails).
+ */
+export class SimulatedEtaClient extends MockEtaClient {
+  private taxpayers = new Map<string, { taxNo: string; name: string }>();
+  constructor(private readonly today: () => string = () => new Date().toISOString().slice(0, 10)) { super(); }
+
+  /** Called by onboarding before the first read, since a real ETA token already names its taxpayer. */
+  simulateTaxpayer(creds: EtaCredentials, taxNo: string, legalName: string) {
+    this.taxpayers.set(creds.clientId, { taxNo, name: legalName });
+  }
+
+  override async listDocuments(creds: EtaCredentials, opts: { from: string; to: string }) {
+    if (creds.clientId === 'invalid') throw new Error('ETA login failed: HTTP 400');
+    const tp = this.taxpayers.get(creds.clientId);
+    if (!tp) return super.listDocuments(creds, opts);
+    return simulatedDocuments(tp.taxNo, tp.name, this.today())
+      .filter((d) => d.dateTimeIssued.slice(0, 10) >= opts.from && d.dateTimeIssued.slice(0, 10) <= opts.to);
+  }
+}
+
+const SIM_BUYERS = [
+  { id: '3', name: 'Delta Retail Group (simulated)', terms: 60, weight: 4 },
+  { id: '5', name: 'Nile Distribution Co. (simulated)', terms: 90, weight: 3 },
+  { id: '7', name: 'Cairo Hypermarkets (simulated)', terms: 45, weight: 2 },
+  { id: '8', name: 'Alexandria Trading (simulated)', terms: 75, weight: 1 },
+];
+
+export function simulatedDocuments(taxNo: string, name: string, today: string): EtaDocumentSummary[] {
+  let seed = [...taxNo].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7);
+  const rnd = () => { seed = (seed * 1_103_515_245 + 12_345) >>> 0; return seed / 2 ** 32; };
+  const buyers = SIM_BUYERS.map((b) => ({ ...b, taxId: `${b.id}${taxNo.slice(1, 9).split('').reverse().join('')}` }));
+  const out: EtaDocumentSummary[] = [];
+  const end = new Date(`${today}T10:00:00Z`);
+  let n = 0;
+  for (let back = 540; back >= 1; back -= 2) {               // an invoice every other day for 18 months
+    const day = new Date(end.getTime() - back * 86_400_000);
+    const pick = rnd() * 10;
+    let acc = 0; const b = buyers.find((x) => (acc += x.weight) > pick) ?? buyers[0];
+    const total = Math.round((40_000 + rnd() * 160_000) / 10) * 10;
+    const uuid = `SIM-${taxNo}-${String(++n).padStart(4, '0')}`;
+    out.push({ uuid, internalId: `INV-${String(n).padStart(5, '0')}`, typeName: 'I', status: 'Valid', issuerId: taxNo, issuerName: name,
+      receiverId: b.taxId, receiverName: b.name, dateTimeIssued: day.toISOString(), total, paymentTermsDays: b.terms });
+    if (rnd() < 0.04) {
+      out.push({ uuid: `${uuid}-C`, typeName: 'C', status: 'Valid', issuerId: taxNo, issuerName: name, receiverId: b.taxId, receiverName: b.name,
+        dateTimeIssued: new Date(day.getTime() + 5 * 86_400_000).toISOString(), total: Math.round(total * 0.1), referencesUuid: uuid });
+    }
+  }
+  return out;
+}

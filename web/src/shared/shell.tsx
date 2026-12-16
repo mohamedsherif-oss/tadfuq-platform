@@ -6,17 +6,27 @@ import { LanguageToggle, useI18n, type Key } from './i18n';
 import { Button, ErrorBanner, Loading } from './ui';
 
 /** Signs in (Keycloak, or a demo persona in development) and provides the API client. */
-export function AuthGate({ realm, children }: { realm: 'customers' | 'staff'; children: (auth: Auth, api: Api) => ReactNode }) {
+export function AuthGate({ realm, children, welcome }: {
+  realm: 'customers' | 'staff'; children: (auth: Auth, api: Api) => ReactNode;
+  /** Keycloak, customers: what to show when nobody is signed in yet (gets the sign-in action). */
+  welcome?: (login: () => void) => ReactNode;
+}) {
   const [auth, setAuth] = useState<Auth>();
+  const [login, setLogin] = useState<() => void>();
   const [error, setError] = useState<Error>();
   const [tick, setTick] = useState(0);
   const api = useMemo(() => (auth ? new Api(auth) : undefined), [auth]);
+  const { t } = useI18n();
   useEffect(() => {
-    if (authMode() === 'keycloak') { keycloakAuth(realm).then(setAuth, setError); return; }
+    if (authMode() === 'keycloak') {
+      keycloakAuth(realm).then((r) => { if (r.auth) setAuth(r.auth); else setLogin(() => r.login); }, setError);
+      return;
+    }
     const p = devPersona(realm);
     setAuth(p ? devAuth(realm, p, () => { setAuth(undefined); setTick((x) => x + 1); }) : undefined);
   }, [realm, tick]);
   if (error) return <Centered><ErrorBanner error={error} /></Centered>;
+  if (!auth && login) return welcome ? <>{welcome(login)}</> : <Centered><Button onClick={login}>{t('welcome.signIn')}</Button></Centered>;
   if (!auth || !api) return authMode() === 'dev' ? <DevSignIn realm={realm} onPick={(p) => { setDevPersona(realm, p); setTick((x) => x + 1); }} /> : <Centered><Loading /></Centered>;
   return <ApiContext.Provider value={api}>{children(auth, api)}</ApiContext.Provider>;
 }

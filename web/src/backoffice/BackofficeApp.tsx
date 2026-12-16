@@ -6,6 +6,7 @@ import { useI18n } from '../shared/i18n';
 import { AuthGate, Centered, Layout, type NavItem } from '../shared/shell';
 import { Button, ErrorBanner, Loading } from '../shared/ui';
 import { AccountingPage } from './AccountingPage';
+import { ApplicationDetailPage } from './ApplicationDetailPage';
 import { ApplicationsPage } from './ApplicationsPage';
 import { ApprovalsPage } from './ApprovalsPage';
 import { AuditPage } from './AuditPage';
@@ -46,6 +47,7 @@ function Signed({ auth }: { auth: Auth }) {
       <Layout area="area.staff" nav={pages} user={`${auth.displayName ?? me.data.username ?? ''} · ${me.data.roles.join(', ')}`} onSignOut={auth.signOut}>
         <Routes>
           {pages.map((p) => <Route key={p.to} path={p.to} element={p.el()} />)}
+          {can('applications.read') && <Route path="/applications/:smeId" element={<ApplicationDetailPage />} />}
           <Route path="*" element={pages[0] ? <Navigate to={pages[0].to} replace /> : <p>{t('error.forbidden')}</p>} />
         </Routes>
       </Layout>

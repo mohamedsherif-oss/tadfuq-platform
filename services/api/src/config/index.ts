@@ -151,7 +151,11 @@ export interface AppConfig {
   fieldKey: string;
   redisUrl?: string;
   auth: AuthConfig;
-  eta: { mode: 'mock' | 'live'; identityBaseUrl: string; apiBaseUrl: string };
+  eta: { mode: 'mock' | 'simulated' | 'live'; identityBaseUrl: string; apiBaseUrl: string };
+  /** Pilot: real applicants, simulated outside services; what they would deliver is shown to the user. Never in production. */
+  pilot: { showSimulated: boolean };
+  /** Off until the FRA factoring licence: companies can apply and get a limit, but no offers are made. */
+  financingEnabled: boolean;
   forecastServiceUrl: string;
   credit: CreditPolicy;
   payments: PaymentPolicy;
@@ -210,7 +214,7 @@ export interface AuthConfig {
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
-  const mode = env.ETA_MODE === 'live' ? 'live' : 'mock';
+  const mode = env.ETA_MODE === 'live' ? 'live' : env.ETA_MODE === 'simulated' ? 'simulated' : 'mock';
   const appEnv = (env.NODE_ENV as AppConfig['env']) ?? 'development';
   const cfg: AppConfig = {
     env: appEnv,
@@ -233,6 +237,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       identityBaseUrl: env.ETA_IDENTITY_URL ?? 'https://id.preprod.eta.gov.eg',
       apiBaseUrl: env.ETA_API_URL ?? 'https://api.preprod.invoicing.eta.gov.eg',
     },
+    pilot: { showSimulated: env.SHOW_SIMULATED === 'true' },
+    financingEnabled: env.FINANCING_ENABLED !== 'false',
     forecastServiceUrl: env.FORECAST_URL ?? 'http://localhost:8000',
     credit: defaultCreditPolicy,
     payments: {
@@ -276,6 +282,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     if (cfg.store !== 'postgres') throw new Error('Production requires DATABASE_URL (PostgreSQL)');
     if (!cfg.redisUrl) throw new Error('Production requires REDIS_URL');
     if (!cfg.documentDir) throw new Error('Production requires DOCUMENT_DIR (or the object-storage adapter)');
+    if (cfg.pilot.showSimulated) throw new Error('SHOW_SIMULATED is for pilots, never production');
+    if (cfg.eta.mode !== 'live') throw new Error('Production requires ETA_MODE=live');
   }
   return cfg;
 }

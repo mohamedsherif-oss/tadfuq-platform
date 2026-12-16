@@ -40,22 +40,31 @@ export function devAuth(realm: 'customers' | 'staff', p: DevPersona, onSignOut: 
   };
 }
 
-export async function keycloakAuth(realm: 'customers' | 'staff'): Promise<Auth> {
+/**
+ * Keycloak sign-in. Staff go straight to the sign-in page; customers first see a welcome page
+ * (sign in, or create an account), so the portal checks for an existing session without forcing one.
+ */
+export async function keycloakAuth(realm: 'customers' | 'staff'): Promise<{ auth?: Auth; login: () => void }> {
   const kc = new Keycloak({
     url: import.meta.env.VITE_KEYCLOAK_URL ?? 'http://localhost:8080',
     realm: realm === 'staff' ? 'tadfuq-staff' : 'tadfuq-customers',
     clientId: realm === 'staff' ? 'tadfuq-backoffice' : 'tadfuq-portal',
   });
-  await kc.init({ onLoad: 'login-required', pkceMethod: 'S256', checkLoginIframe: false });
+  const signedIn = await kc.init({ onLoad: realm === 'staff' ? 'login-required' : 'check-sso', pkceMethod: 'S256', checkLoginIframe: false });
+  const login = () => { void kc.login({ redirectUri: window.location.href.split('#')[0] }); };
+  if (!signedIn) return { login };
   return {
-    mode: 'keycloak',
-    sessionId: kc.sessionId,
-    displayName: (kc.tokenParsed as { name?: string } | undefined)?.name,
-    async headers() {
-      await kc.updateToken(30);
-      return { authorization: `Bearer ${kc.token}` };
+    login,
+    auth: {
+      mode: 'keycloak',
+      sessionId: kc.sessionId,
+      displayName: (kc.tokenParsed as { name?: string } | undefined)?.name,
+      async headers() {
+        await kc.updateToken(30);
+        return { authorization: `Bearer ${kc.token}` };
+      },
+      signOut() { void kc.logout({ redirectUri: window.location.origin }); },
     },
-    signOut() { void kc.logout({ redirectUri: window.location.origin }); },
   };
 }
 

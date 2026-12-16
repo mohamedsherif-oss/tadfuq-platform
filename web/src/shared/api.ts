@@ -19,6 +19,7 @@ export class Api {
     if (body !== undefined) headers['content-type'] = 'application/json';
     if (opts.idempotent) headers['idempotency-key'] = typeof opts.idempotent === 'string' ? opts.idempotent : crypto.randomUUID();
     const res = await this.fetchImpl(`${this.base}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    announceSimulated(res.headers?.get?.('x-tadfuq-simulated'));
     if (opts.raw && res.ok) return res as unknown as T;
     const text = await res.text();
     const data = text ? safeJson(text) : undefined;
@@ -43,6 +44,20 @@ export class Api {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 }
+
+/** Pilot: messages a simulated service (SMS) would have delivered, shown by <SimulatedInbox>. */
+export interface SimulatedNotice { kind: 'sms'; to: string; text: string }
+export function announceSimulated(header: string | null | undefined) {
+  if (!header) return;
+  try {
+    const b64 = header.replace(/-/g, '+').replace(/_/g, '/');
+    const json = new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
+    window.dispatchEvent(new CustomEvent<SimulatedNotice[]>('tadfuq:simulated', { detail: JSON.parse(json) }));
+  } catch { /* a malformed header is ignored */ }
+}
+
+/** An API client for the few calls made before sign-in (sign-up, settings). */
+export const anonymousApi = () => new Api({ mode: 'keycloak', headers: async () => ({}), signOut: () => undefined });
 
 const safeJson = (t: string) => { try { return JSON.parse(t); } catch { return { message: t }; } };
 

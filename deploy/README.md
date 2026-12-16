@@ -26,6 +26,21 @@ The script prints the addresses and the site password when it finishes.
 | --- | --- | --- |
 | `demo` (default) | Pick a demo persona; the whole site sits behind one password | Investor and partner demos |
 | `staging` | Keycloak: customers use a password and a second step, staff use a password and an authenticator app | Testing real sign-in and roles |
+| `pilot` | Keycloak, as staging; customers create their own accounts and apply | Real applicants up to a credit limit, with SMS, ETA, eKYC, I-Score and bank simulated |
+
+### Pilot mode
+
+```bash
+sudo deploy/install.sh --domain tadfuq.finance --email you@example.com --mode pilot
+sudo deploy/add-staff.sh moe moe@example.com admin
+sudo deploy/add-staff.sh officer1 officer@example.com credit
+sudo deploy/add-staff.sh head1 head@example.com head_of_credit
+```
+
+- Applicants open the customer portal, choose **Create an account** (mobile number, code, name, password), sign in, and apply: e-invoicing link, payout account with a test transfer, documents, owners, identity, then send.
+- Simulated services show what they would have sent: the SMS appears in a panel on screen, the test-transfer amount on the payout step, and the e-invoicing history is generated for the company's tax number. A banner says the site is a pilot.
+- In the employee portal, a credit officer opens the application, starts the credit review and proposes a limit; a different person with `head_of_credit` approves it in Approvals. The company then sees its limit. Financing stays off (no licence yet).
+- The pilot stores real people's IDs and documents. The installer asks you to confirm the server's location first (FRA Decree 139: customer data in Egypt). Switching an existing demo server to pilot offers to empty the database.
 
 Add `--no-website` if the public website lives on another host. Add `--with-fineract` to run the Fineract loan core as well (then run `infra/fineract/setup.sh`, put the ids in `deploy/.env` and set `LOAN_CORE=fineract`).
 

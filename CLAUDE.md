@@ -30,7 +30,7 @@ web/               React + Vite + TypeScript: portal (SME, Buyer, Partner Bank; 
                     EN/AR with RTL, shared i18n/API/UI in src/shared; see web/README.md
 services/forecast/  Python, FastAPI, NumPy. Monte Carlo cash-flow forecast (model "mc-delay-v0.1")
 site/               public website (EN/AR, one page) linking to the customer and employee portals
-deploy/             one-server install (demo/staging): docker-compose.prod.yml, Caddy gateway, install.sh, backup.sh
+deploy/             one-server install (demo/staging/pilot): docker-compose.prod.yml, Caddy gateway, install.sh, backup.sh
 db/migrations/      PostgreSQL schema (001_init, 002_foundation, 003_onboarding, 004_credit, 005_factoring_core, 006_buyer_portal, 007_funding, 008_payments_cashflow, 009_accounting, 010_compliance). Never edit one that has run: add a new file
 infra/keycloak/     the two realms (tadfuq-customers, tadfuq-staff), imported on start
 infra/fineract/     one-time product and charge set-up
@@ -51,7 +51,8 @@ cd services/forecast && pip install -r requirements-dev.txt && pytest   # 5 test
 uvicorn app.main:app --port 8000                   # from services/forecast
 cd web && npm install && npm run dev:portal         # :5173 (and dev:backoffice on :5174); npm test; npm run build
 docker compose up --build                          # API :3000, worker, forecast :8000, Postgres, Redis, Keycloak :8080, Fineract :8443
-sudo deploy/install.sh --domain <d> --email <e> --mode demo|staging   # one server behind Caddy/HTTPS; see deploy/README.md
+sudo deploy/install.sh --domain <d> --email <e> --mode demo|staging|pilot   # one server behind Caddy/HTTPS; see deploy/README.md
+sudo deploy/add-staff.sh <user> <email> <role>     # an employee in the staff realm (staging/pilot)
 ```
 
 Run the tests (in-memory and `test:pg`) and the typecheck before every commit. All must pass.
@@ -123,6 +124,8 @@ Done 15 Dec 2026, step 6 (factoring core): signing (assignment agreement terms +
 Done 15 Dec 2026, step 5 (credit engine v2): company credit reviews (initial and annual) gathering I-Score and bank statements (CSV analysed: inflows, balances, returned cheques, coverage of ETA turnover; PDFs flagged for the officer), seller score breakdown, hard stops and flags, officer proposes approve/decline with a limit, head of credit decides (maker-checker), facility with limit and review date, daily job for review notices and expiry, facility shown to customers, buyer bureau refresh, collection-route pricing (route 1: +10 points capped at 95%, lower margin, D allowed; D rate and margin discount are placeholders), terms 15–120 days, late interest 3%/month in policy.
 Done 15 Dec 2026, step 4 (onboarding): sign-up by SMS code (account created in Keycloak via the tadfuq-api-admin service account), ETA link with eligibility (≥ 6 months, ≥ EGP 5m) and proposed limit (25% of turnover, rounded down to EGP 50k), payout account + test transfer (LFV- code, < EGP 1, 5 attempts, 7 days; amount stored only hashed/encrypted), KYC documents (PDF/JPG/PNG ≤ 5 MB, type sniffed, commercial register ≤ 3 months, encrypted at rest, every view audited), owners (all shareholders, 100%, ID numbers encrypted), signatory eKYC (3 attempts / 24 h), submit → in_review, team invites and roles.
 Done 15 Dec 2026 (branch build/r0-foundation), build steps 0–3: PostgreSQL store and migrations, Redis (idempotency, locks, rate limits, BullMQ worker), Keycloak realms and token checks, roles and permissions, FRA 140 second step, maker-checker, hash-chained audit, Fineract adapter, CI.
+
+Done 16 Dec 2026, pilot mode: real applicants on simulated outside services. `ETA_MODE=simulated` (`SimulatedEtaClient`: 18 months of e-invoices generated for the applicant's tax number; the application then asks for the legal name), `SHOW_SIMULATED=true` (what simulated SMS would deliver comes back in the `x-tadfuq-simulated` header and shows in a panel; the test transfer is sent at once and its amount shown; refused in production), `FINANCING_ENABLED=false` (limits approved, no quotes or offers before the licence), public `GET /settings` for the pilot banner. Portal: welcome page (sign in / create account), sign-up, start application, application steps (payout account and test transfer, documents, owners, identity, submit, status). Back office: application detail (documents download, owners, identity, test transfer) and credit review workbench (start, breakdown, hard stops, flags, propose to head of credit). `install.sh --mode pilot` (Keycloak, no demo data, asks to confirm the server location for real personal data, offers to empty a former demo database), `add-staff.sh`. Public website `site/` at the apex domain.
 
 Build plan (one step at a time, tests and a commit at the end of each):
 13. Deployment on Huawei Cloud Cairo.

@@ -44,6 +44,8 @@ import { InvoiceService } from './modules/invoices/invoice-service.js';
 import { SupplierPaymentService } from './modules/payments/supplier-payment-service.js';
 import { SmeService } from './modules/smes/sme-service.js';
 import type { Store } from './repositories/store.js';
+import { encodeNotices, simulatedNotices, withSimulationScope } from './lib/simulation.js';
+import { MockSms } from './adapters/sms.js';
 
 export interface Deps {
   config: AppConfig;
@@ -105,7 +107,7 @@ export function buildApp(deps: Deps): FastifyInstance {
   const onboarding = new OnboardingService({
     store: deps.store, kv: deps.kv, eta: deps.eta, invoices, directory: deps.directory, identity: deps.identity,
     payments: deps.payments, sms: deps.sms, storage: deps.storage, cipher: new FieldCipher(deps.config.fieldKey),
-    policy: deps.config.onboarding, today: deps.today,
+    policy: deps.config.onboarding, today: deps.today, showSimulated: deps.config.pilot.showSimulated,
   });
   const ops = new OperationsService({
     store: deps.store, approvals, loanCore: deps.loanCore, payments: deps.payments, registry: deps.registry, insurer: deps.insurer,
@@ -131,6 +133,7 @@ export function buildApp(deps: Deps): FastifyInstance {
   const reviews = new CreditReviewService({
     store: deps.store, kv: deps.kv, bureau: deps.bureau, storage: deps.storage, approvals, credit, onboarding: deps.config.onboarding,
     today: deps.today, notify: (smeId, en, ar) => onboarding.notifyCompany(smeId, en, ar),
+    financingEnabled: () => deps.config.financingEnabled,
   });
 
   // Two-person change of an SME's payout account (fraud-sensitive).
@@ -165,6 +168,15 @@ export function buildApp(deps: Deps): FastifyInstance {
     ...(await deps.store.bankUsers.bySubject(subject)).filter((u) => u.status === 'active').map((u) => ({ kind: 'bank' as const, id: u.bankId, role: u.role })),
   ]);
   registerIdempotency(app, deps.kv, (req) => principalOf(req).subject);
+  if (deps.config.pilot.showSimulated) {
+    // Pilot: hand back what a simulated service would have delivered to this caller (an SMS code).
+    app.addHook('onRequest', (_req, _reply, done) => withSimulationScope(done));
+    app.addHook('onSend', async (_req, reply, payload) => {
+      const list = simulatedNotices();
+      if (list.length) reply.header('x-tadfuq-simulated', encodeNotices(list));
+      return payload;
+    });
+  }
   app.addHook('preHandler', async (req) => {
     if (req.routeOptions.config?.public || !req.principal) return;
     const rl = await rateLimit(deps.kv, `api:${req.principal.subject}`, API_RATE.max, API_RATE.windowSec);
@@ -181,6 +193,15 @@ export function buildApp(deps: Deps): FastifyInstance {
     const [kvOk] = await Promise.all([deps.kv.ping()]);
     return { status: kvOk ? 'ok' : 'degraded', engine: credit.engineVersion, store: deps.config.store, kv: kvOk };
   });
+
+  /** Public: what the web apps need before sign-in (pilot banner). */
+  app.get('/settings', { config: { public: true } }, async () => ({
+    pilot: deps.config.pilot.showSimulated,
+    financing: deps.config.financingEnabled,
+    simulated: deps.config.pilot.showSimulated
+      ? [deps.sms instanceof MockSms && 'sms', deps.config.eta.mode !== 'live' && 'eta', 'ekyc', 'bureau', 'bank'].filter(Boolean)
+      : [],
+  }));
 
   // --- Me, sign-in second step (FRA Decision 140) ---------------------------------------------
   app.get('/me', { config: { firstFactorOnly: true } }, async (req) => {
@@ -250,6 +271,7 @@ export function buildApp(deps: Deps): FastifyInstance {
   app.post('/applications', async (req, reply) => {
     const body = z.object({
       taxRegistrationNo: z.string(), etaClientId: z.string().min(1), etaClientSecret: z.string().min(1), consent: z.boolean(),
+      legalName: z.string().max(160).optional(),
     }).parse(req.body);
     const sme = await onboarding.createApplication(principalOf(req), body);
     return reply.status(201).send(await onboarding.application(sme));
@@ -327,6 +349,7 @@ export function buildApp(deps: Deps): FastifyInstance {
   app.post('/smes/:smeId/payout-verification/restart', async (req) => {
     const sme = await smeFor(req, 'payout_verification.restart');
     await onboarding.startPayoutVerification(sme, actor(req));
+    if (deps.config.pilot.showSimulated) await onboarding.sendPendingVerifications();
     return onboarding.payoutStatus(sme.id);
   });
 
@@ -659,13 +682,20 @@ export function buildApp(deps: Deps): FastifyInstance {
   });
 
   // --- Credit & factoring ---------------------------------------------------------------
+  const financingOpen = () => {
+    if (!deps.config.financingEnabled) {
+      throw new AppError(409, 'financing_not_open', 'Invoice financing opens once Tadfuq’s factoring licence is granted. Your limit is ready for that day. / يُتاح تمويل الفواتير بعد حصول تدفق على ترخيص التخصيم، وحدك جاهز لذلك اليوم.');
+    }
+  };
   app.post('/smes/:smeId/factoring/quote', async (req) => {
+    financingOpen();
     const sme = await smeFor(req, 'financing.quote');
     const { invoiceIds, route } = z.object({ invoiceIds: z.array(z.string()).min(1).max(50), route: collectionRoute }).parse(req.body);
     return (await factoring.assess(sme, invoiceIds, deps.today(), actor(req), route)).map(viewAssessment);
   });
 
   app.post('/smes/:smeId/factoring/offers', async (req, reply) => {
+    financingOpen();
     const sme = await smeFor(req, 'financing.quote');
     const { invoiceIds, route } = z.object({ invoiceIds: z.array(z.string()).min(1).max(50), route: collectionRoute }).parse(req.body);
     if (route === 'notified') {

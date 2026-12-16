@@ -6,13 +6,16 @@
 # The public website (site/) is served at <domain> and www.<domain>; --no-website leaves those to another host.
 #
 # Before running: point DNS at this server: A records for <domain> (@), app, admin and auth; www as a CNAME to <domain>.
-#   demo     everything seeded with a fictional SME; sign in by picking a persona; whole site behind a password
-#   staging  real Keycloak sign-in (customers: password + second step; staff: password + authenticator app);
-#            partner systems (ETA, bank, I-Score, eKYC, Odoo) still simulated
+#   demo     everything seeded with a fictional SME; sign in by picking a persona; portals behind a password
+#   staging  real Keycloak sign-in (customers: password + second step; staff: password + authenticator app),
+#            the demo SME seeded; partner systems (ETA, bank, I-Score, eKYC, Odoo) simulated
+#   pilot    real applicants: Keycloak sign-in, account creation, applications with documents, staff credit
+#            reviews up to a limit; no demo data. SMS, ETA, eKYC, I-Score and bank are simulated, and what they
+#            would send (codes, test-transfer amounts) is shown on screen. Add staff with deploy/add-staff.sh.
 # Real customer data must stay in Egypt (FRA Decree 139): use these modes only on a server outside Egypt.
 set -euo pipefail
 
-MODE=demo; DOMAIN=""; EMAIL=""; FINERACT=no; WEBSITE=yes
+MODE=demo; DOMAIN=""; EMAIL=""; FINERACT=no; WEBSITE=yes; ACCEPT_LOCATION=no
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --domain) DOMAIN="$2"; shift 2 ;;
@@ -21,13 +24,26 @@ while [[ $# -gt 0 ]]; do
     --with-fineract) FINERACT=yes; shift ;;
     --with-website) WEBSITE=yes; shift ;;
     --no-website) WEBSITE=no; shift ;;
+    --accept-data-location) ACCEPT_LOCATION=yes; shift ;;
     -h|--help) sed -n 2,12p "$0"; exit 0 ;;
     *) echo "Unknown option: $1"; exit 1 ;;
   esac
 done
 [[ -n "$DOMAIN" && -n "$EMAIL" ]] || { echo "Usage: sudo $0 --domain <domain> --email <email> [--mode demo|staging] [--with-fineract]"; exit 1; }
-[[ "$MODE" == demo || "$MODE" == staging ]] || { echo "--mode must be demo or staging"; exit 1; }
+[[ "$MODE" == demo || "$MODE" == staging || "$MODE" == pilot ]] || { echo "--mode must be demo, staging or pilot"; exit 1; }
 [[ $EUID -eq 0 ]] || { echo "Run with sudo"; exit 1; }
+
+if [[ "$MODE" == pilot && "$ACCEPT_LOCATION" != yes ]]; then
+  cat <<'WARN'
+
+  Pilot mode stores real applicants' personal data and documents (IDs, commercial registers,
+  bank details) on THIS server. FRA Decree 139 expects customer data to stay in Egypt.
+  Only continue if this server is in Egypt, or counsel has approved this pilot in writing.
+
+WARN
+  read -r -p "  Type yes to continue: " ok
+  [[ "$ok" == yes ]] || { echo "Stopped."; exit 1; }
+fi
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(dirname "$HERE")"
@@ -39,7 +55,7 @@ say "Checking the server"
 . /etc/os-release
 [[ "$ID" == ubuntu || "$ID" == debian ]] || echo "Warning: tested on Ubuntu 22.04/24.04; this is $PRETTY_NAME"
 MEM_GB=$(awk '/MemTotal/ {printf "%d", $2/1024/1024}' /proc/meminfo)
-NEED=4; [[ "$MODE" == staging ]] && NEED=6; [[ "$FINERACT" == yes ]] && NEED=$((NEED+3))
+NEED=4; [[ "$MODE" != demo ]] && NEED=6; [[ "$FINERACT" == yes ]] && NEED=$((NEED+3))
 (( MEM_GB + 1 >= NEED )) || echo "Warning: ${MEM_GB} GB RAM; about ${NEED} GB is recommended for this mode"
 if [[ ! -f /swapfile ]] && (( MEM_GB < 8 )); then
   say "Adding a 4 GB swap file (builds need memory)"
@@ -96,10 +112,21 @@ LOAN_CORE=mock
 EOV
   chmod 600 "$ENVF"
 fi
+# Moving from demo/staging to pilot: the database holds the fictional demo company. Real applicants
+# should start on an empty one, so offer to wipe it (this deletes all data and uploaded documents).
+OLD_MODE=$(grep -m1 '^MODE=' "$ENVF" | cut -d= -f2 || true)
+RESET=no
+if [[ "$MODE" == pilot && -n "$OLD_MODE" && "$OLD_MODE" != pilot ]]; then
+  echo
+  echo "  This server ran in $OLD_MODE mode, so its database contains demo data."
+  read -r -p "  Type reset to empty the database and documents for the pilot (anything else keeps them): " r
+  [[ "$r" == reset ]] && RESET=yes
+fi
 # Settings that follow the options of this run
-sed -i '/^DOMAIN=\|^ACME_EMAIL=\|^MODE=\|^AUTH_MODE=\|^WEB_AUTH_MODE=\|^API_KC_ADMIN_SECRET=/d' "$ENVF"
+sed -i '/^DOMAIN=\|^ACME_EMAIL=\|^MODE=\|^AUTH_MODE=\|^WEB_AUTH_MODE=\|^API_KC_ADMIN_SECRET=\|^ETA_MODE=\|^SEED_DEMO=\|^SHOW_SIMULATED=\|^FINANCING_ENABLED=/d' "$ENVF"
 set -a; . "$ENVF"; set +a
 if [[ "$MODE" == demo ]]; then AUTH=dev; WEBAUTH=dev; APISECRET=""; else AUTH=keycloak; WEBAUTH=keycloak; APISECRET="$KC_API_ADMIN_SECRET"; fi
+if [[ "$MODE" == pilot ]]; then ETAM=simulated; SEED=false; SHOWSIM=true; FIN=false; else ETAM=mock; SEED=true; SHOWSIM=false; FIN=true; fi
 cat >> "$ENVF" <<EOV
 DOMAIN=$DOMAIN
 ACME_EMAIL=$EMAIL
@@ -107,6 +134,10 @@ MODE=$MODE
 AUTH_MODE=$AUTH
 WEB_AUTH_MODE=$WEBAUTH
 API_KC_ADMIN_SECRET=$APISECRET
+ETA_MODE=$ETAM
+SEED_DEMO=$SEED
+SHOW_SIMULATED=$SHOWSIM
+FINANCING_ENABLED=$FIN
 EOV
 
 say "Writing the gateway and sign-in settings for $MODE"
@@ -159,7 +190,7 @@ fi
 }
 "
   fi
-  if [[ "$MODE" == staging ]]; then
+  if [[ "$MODE" != demo ]]; then
     echo "auth.$DOMAIN {
 	import common
 	reverse_proxy keycloak:8080
@@ -172,10 +203,15 @@ for f in "$REPO"/infra/keycloak/realms/*.json; do
 done
 
 PROFILES=()
-[[ "$MODE" == staging ]] && PROFILES+=(--profile keycloak)
+[[ "$MODE" != demo ]] && PROFILES+=(--profile keycloak)
 [[ "$FINERACT" == yes ]] && PROFILES+=(--profile fineract)
 DC=(docker compose -f "$HERE/docker-compose.prod.yml" --env-file "$ENVF" "${PROFILES[@]}")
 printf '%q ' "${DC[@]}" > "$GEN/compose-cmd"
+
+if [[ "$RESET" == yes ]]; then
+  say "Emptying the database, Redis and documents"
+  docker compose -f "$HERE/docker-compose.prod.yml" --env-file "$ENVF" --profile keycloak --profile fineract down -v --remove-orphans
+fi
 
 say "Building and starting (the first build takes 5 to 15 minutes)"
 "${DC[@]}" up -d --build --remove-orphans
@@ -198,7 +234,12 @@ if [[ "$MODE" == demo ]]; then
   echo "  Site password:               $DEMO_USER / $DEMO_PASSWORD   (then pick a demo persona)"
 else
   echo "  Keycloak admin console:      https://auth.$DOMAIN/admin   (admin / $KC_ADMIN_PASSWORD)"
-  echo "  Create staff users in realm tadfuq-staff and give them roles; they set up an authenticator app at first sign-in."
-  [[ -z "${CEQUENS_TOKEN:-}" ]] && echo "  No CEQUENS_TOKEN in deploy/.env: customers cannot receive sign-up codes until you add one and re-run."
+  echo "  Add employees:               sudo deploy/add-staff.sh <username> <email> <role>   (roles: admin head_of_credit credit finance operations compliance readonly)"
+  echo "  They set a new password and an authenticator app at first sign-in."
+  if [[ "$MODE" == pilot ]]; then
+    echo "  Pilot: SMS, ETA, eKYC, I-Score and bank transfers are simulated; codes and amounts show on screen."
+  elif [[ -z "${CEQUENS_TOKEN:-}" ]]; then
+    echo "  No CEQUENS_TOKEN in deploy/.env: customers cannot receive sign-up codes until you add one and re-run."
+  fi
 fi
 echo "  Secrets are in $ENVF. Re-run this script with the same options to update after a git pull."

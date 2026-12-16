@@ -1,3 +1,4 @@
+import { recordSimulated } from '../lib/simulation.js';
 // SMS boundary. Primary: Cequens (Egypt). A second provider (e.g. Victory
 // Link) can be chained as a fallback with FallbackSms. One-time codes are
 // passed through and never logged or stored by Tadfuq in clear text.
@@ -48,6 +49,6 @@ export class FallbackSms implements SmsSender {
 export class MockSms implements SmsSender {
   readonly name = 'mock';
   readonly sent: SmsMessage[] = [];
-  async send(msg: SmsMessage) { this.sent.push(msg); return { provider: this.name, messageId: `mock-${this.sent.length}`, accepted: true }; }
+  async send(msg: SmsMessage) { this.sent.push(msg); recordSimulated({ kind: 'sms', to: msg.to, text: msg.text }); return { provider: this.name, messageId: `mock-${this.sent.length}`, accepted: true }; }
   lastCodeFor(to: string) { return [...this.sent].reverse().find((m) => m.to === to)?.text.match(/\b(\d{6})\b/)?.[1]; }
 }

@@ -22,6 +22,8 @@ export interface CreditReviewDeps {
   today: () => string;
   /** Texts every active user of the company. */
   notify: (smeId: string, en: string, ar: string) => Promise<void>;
+  /** False before the factoring licence: the approval text then says financing opens later. */
+  financingEnabled?: () => boolean;
 }
 
 /**
@@ -139,10 +141,11 @@ export class CreditReviewService {
 
     const limit = review.proposedLimitPiastres ? `EGP ${(review.proposedLimitPiastres / 100).toLocaleString('en')}` : '';
     if (review.decision === 'approve') {
+      const open = this.d.financingEnabled?.() ?? true;
       await this.d.notify(sme.id,
-        review.kind === 'initial' ? `Tadfuq: ${sme.legalName} is approved with a financing limit of ${limit}. You can now finance your invoices.`
+        review.kind === 'initial' ? `Tadfuq: ${sme.legalName} is approved with a financing limit of ${limit}. ${open ? 'You can now finance your invoices.' : 'Invoice financing opens once our licence is granted; we will tell you.'}`
           : `Tadfuq: the annual review of ${sme.legalName} is done. Your financing limit is ${limit} until ${sme.facility!.reviewDueOn}.`,
-        review.kind === 'initial' ? `تدفق: تمت الموافقة على ${sme.legalName} بحد تمويل ${limit}. يمكنك الآن تمويل فواتيرك.`
+        review.kind === 'initial' ? `تدفق: تمت الموافقة على ${sme.legalName} بحد تمويل ${limit}. ${open ? 'يمكنك الآن تمويل فواتيرك.' : 'يُتاح تمويل الفواتير بعد صدور الترخيص وسنبلغك.'}`
           : `تدفق: تمت المراجعة السنوية لـ ${sme.legalName}. حد التمويل ${limit} حتى ${sme.facility!.reviewDueOn}.`);
     } else {
       await this.d.notify(sme.id,

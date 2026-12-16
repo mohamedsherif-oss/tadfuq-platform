@@ -1,6 +1,6 @@
 import { createHash, randomInt, timingSafeEqual } from 'node:crypto';
 import type { DirectoryError, UserDirectory } from '../../adapters/directory.js';
-import type { EtaClient, EtaCredentials, EtaDocumentSummary } from '../../adapters/eta.js';
+import type { EtaClient, EtaCredentials, EtaDocumentSummary, SimulatedEtaClient } from '../../adapters/eta.js';
 import type { IdentityProvider } from '../../adapters/identity.js';
 import type { PaymentProvider } from '../../adapters/payments.js';
 import type { SmsSender } from '../../adapters/sms.js';
@@ -40,6 +40,8 @@ export interface OnboardingDeps {
   cipher: FieldCipher;
   policy: OnboardingPolicy;
   today: () => string;
+  /** Pilot: show the test-transfer amount that the simulated bank "sent". */
+  showSimulated?: boolean;
 }
 
 export interface OwnerInput {
@@ -112,7 +114,7 @@ export class OnboardingService {
   }
 
   // --- Step 1: link the ETA portal ---------------------------------------------------------------
-  async createApplication(p: Principal, input: { taxRegistrationNo: string; etaClientId: string; etaClientSecret: string; consent: boolean }) {
+  async createApplication(p: Principal, input: { taxRegistrationNo: string; etaClientId: string; etaClientSecret: string; consent: boolean; legalName?: string }) {
     if (p.realm !== 'customers') throw new AppError(403, 'forbidden', 'Applications are made by customers');
     if (!p.phone) throw unprocessable('Your account has no verified mobile number');
     if (!input.consent) throw unprocessable('Authorise read-only access to your e-invoices to continue');
@@ -122,6 +124,11 @@ export class OnboardingService {
     }
     const creds: EtaCredentials = { clientId: input.etaClientId, clientSecret: input.etaClientSecret };
     const today = this.d.today();
+    const sim = this.d.eta as Partial<SimulatedEtaClient>;
+    if (sim.simulateTaxpayer) {
+      if (!input.legalName || input.legalName.trim().length < 3) throw unprocessable('Enter the company’s legal name (the e-invoicing portal is simulated in this pilot)');
+      sim.simulateTaxpayer(creds, input.taxRegistrationNo, input.legalName.trim());
+    }
     let docs: EtaDocumentSummary[];
     try { docs = await this.d.eta.listDocuments(creds, { from: addDays(today, -365), to: today }); }
     catch { throw unprocessable('We could not sign in to the e-invoicing portal with these credentials. Check them and try again'); }
@@ -183,6 +190,8 @@ export class OnboardingService {
       await this.d.store.smes.put(sme);
       await this.startPayoutVerification(sme, p.subject);
     });
+    // Pilot: the simulated bank has no banking hours, so the test transfer goes at once.
+    if (this.d.showSimulated) await this.sendPendingVerifications();
     return this.payoutStatus(sme.id);
   }
 
@@ -258,6 +267,7 @@ export class OnboardingService {
     return {
       status: v.status, code: v.code, ibanLast4: v.iban.slice(-4), sentAt: v.sentAt, expiresAt: v.expiresAt,
       attemptsLeft: Math.max(0, this.d.policy.payoutVerificationAttempts - v.attempts),
+      simulatedAmount: this.d.showSimulated && v.status === 'sent' ? (Number(this.d.cipher.decrypt(v.amountEnc)) / 100).toFixed(2) : undefined,
     };
   }
 

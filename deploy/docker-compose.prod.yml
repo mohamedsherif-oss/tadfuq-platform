@@ -3,9 +3,12 @@
 name: tadfuq
 
 x-api-env: &api-env
-  NODE_ENV: development              # demo/staging: partner systems are simulated (production needs Cequens, Odoo, ...)
+  NODE_ENV: development              # demo/staging/pilot: partner systems are simulated (production needs Cequens, Odoo, ...)
+  SEED_DEMO: ${SEED_DEMO:-true}
+  SHOW_SIMULATED: ${SHOW_SIMULATED:-false}
+  FINANCING_ENABLED: ${FINANCING_ENABLED:-true}
   PORT: "3000"
-  ETA_MODE: mock
+  ETA_MODE: ${ETA_MODE:-mock}
   FORECAST_URL: http://forecast:8000
   DATABASE_URL: postgres://tadfuq:${DB_PASSWORD}@db:5432/tadfuq
   REDIS_URL: redis://redis:6379

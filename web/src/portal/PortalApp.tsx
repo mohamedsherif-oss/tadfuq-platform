@@ -17,13 +17,20 @@ import { PaymentsPage } from './sme/PaymentsPage';
 import { SupportPage } from './sme/SupportPage';
 import { TeamPage } from './sme/TeamPage';
 import type { Me } from './types';
+import { ApplicationPage, NewApplicationPage } from './onboarding/ApplicationPage';
+import { SignUp, Welcome } from './onboarding/SignUp';
 
 const MeCtx = createContext<{ me: Me; reload: () => void } | null>(null);
 export const useMe = () => useContext(MeCtx)!;
 
 /** Customer portal: one sign-in, then each company, buyer or partner bank the person belongs to. */
 export function PortalApp() {
-  return <AuthGate realm="customers">{(auth) => <Signed auth={auth} />}</AuthGate>;
+  return (
+    <Routes>
+      <Route path="/signup" element={<SignUp />} />
+      <Route path="*" element={<AuthGate realm="customers" welcome={(login) => <Welcome onSignIn={login} />}>{(auth) => <Signed auth={auth} />}</AuthGate>} />
+    </Routes>
+  );
 }
 
 function Signed({ auth }: { auth: Auth }) {
@@ -40,6 +47,7 @@ function Signed({ auth }: { auth: Auth }) {
         <Route path="/buyer/:buyerId" element={<Shell auth={auth} area="area.buyer" nav={[]}><BuyerPage /></Shell>} />
         <Route path="/bank/:bankId" element={<Shell auth={auth} area="area.bank" nav={[]}><BankPage /></Shell>} />
         <Route path="/account" element={<Shell auth={auth} area="area.account" nav={[]}><AccountPage /></Shell>} />
+        <Route path="/apply" element={<Shell auth={auth} area="area.apply" nav={[]}><NewApplicationPage /></Shell>} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </MeCtx.Provider>
@@ -61,8 +69,9 @@ function Home() {
     <Centered>
       <div className="card signin">
         <h1>{t('home.choose')}</h1>
-        {!places.length && <p className="muted">{t('home.none')}</p>}
+        {!places.length && <p className="muted">{t('home.noneApply')}</p>}
         <div className="persona-list">
+          {!me.companies.length && <Button onClick={() => nav('/apply')}>{t('apply.title')}</Button>}
           {places.map((p) => (
             <Button key={p.to} variant="secondary" onClick={() => nav(p.to)}>{p.name} · {p.kind}{p.status ? ` · ${label(p.status)}` : ''}</Button>
           ))}
@@ -93,6 +102,15 @@ function SmeArea({ auth }: { auth: Auth }) {
   if (!company) return <Navigate to="/" replace />;
   const can = (p: string) => company.permissions?.includes(p) ?? false;
   const base = `/sme/${smeId}`;
+  if (company.status === 'draft' || company.status === 'in_review' || company.status === 'declined') {
+    return (
+      <SmeCtx.Provider value={{ smeId, name: company.legalName ?? '', can, roles: company.roles }}>
+        <Shell auth={auth} area="area.apply" nav={[{ to: base, label: 'nav.application', end: true }, { to: '/account', label: 'nav.account' }]}>
+          <ApplicationPage smeId={smeId} />
+        </Shell>
+      </SmeCtx.Provider>
+    );
+  }
   const nav: NavItem[] = [
     { to: base, label: 'nav.home', end: true },
     { to: `${base}/invoices`, label: 'nav.invoices' },

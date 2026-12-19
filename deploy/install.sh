@@ -4,6 +4,8 @@
 #   sudo deploy/install.sh --domain tadfuq.example.com --email you@example.com [--mode demo|staging] [--with-fineract] [--no-website]
 #
 # The public website (site/) is served at <domain> and www.<domain>; --no-website leaves those to another host.
+# --website-login user:password puts a sign-in box in front of the website (kept in deploy/.env, so later runs
+# keep it); --website-login off removes it.
 #
 # Before running: point DNS at this server: A records for <domain> (@), app, admin and auth; www as a CNAME to <domain>.
 #   demo     everything seeded with a fictional SME; sign in by picking a persona; portals behind a password
@@ -15,7 +17,7 @@
 # Real customer data must stay in Egypt (FRA Decree 139): use these modes only on a server outside Egypt.
 set -euo pipefail
 
-MODE=demo; DOMAIN=""; EMAIL=""; FINERACT=no; WEBSITE=yes; ACCEPT_LOCATION=no
+MODE=demo; DOMAIN=""; EMAIL=""; FINERACT=no; WEBSITE=yes; ACCEPT_LOCATION=no; SITE_LOGIN=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --domain) DOMAIN="$2"; shift 2 ;;
@@ -24,6 +26,7 @@ while [[ $# -gt 0 ]]; do
     --with-fineract) FINERACT=yes; shift ;;
     --with-website) WEBSITE=yes; shift ;;
     --no-website) WEBSITE=no; shift ;;
+    --website-login) SITE_LOGIN="$2"; shift 2 ;;     # user:password, or "off" to open the website to everyone
     --accept-data-location) ACCEPT_LOCATION=yes; shift ;;
     -h|--help) sed -n 2,12p "$0"; exit 0 ;;
     *) echo "Unknown option: $1"; exit 1 ;;
@@ -140,6 +143,16 @@ SHOW_SIMULATED=$SHOWSIM
 FINANCING_ENABLED=$FIN
 EOV
 
+if [[ -n "$SITE_LOGIN" ]]; then
+  sed -i '/^WEBSITE_USER=\|^WEBSITE_PASSWORD=/d' "$ENVF"
+  if [[ "$SITE_LOGIN" != off ]]; then
+    [[ "$SITE_LOGIN" == *:* ]] || { echo "--website-login needs user:password"; exit 1; }
+    printf 'WEBSITE_USER=%s\nWEBSITE_PASSWORD=%s\n' "${SITE_LOGIN%%:*}" "${SITE_LOGIN#*:}" >> "$ENVF"
+  fi
+fi
+WEBSITE_USER=$(grep -m1 '^WEBSITE_USER=' "$ENVF" | cut -d= -f2- || true)
+WEBSITE_PASSWORD=$(grep -m1 '^WEBSITE_PASSWORD=' "$ENVF" | cut -d= -f2- || true)
+
 say "Writing the gateway and sign-in settings for $MODE"
 mkdir -p "$GEN/realms"
 GUARD=""
@@ -182,8 +195,16 @@ fi
 "
   done
   if [[ "$WEBSITE" == yes ]]; then
+    SITE_GUARD=""
+    if [[ -n "$WEBSITE_USER" && -n "$WEBSITE_PASSWORD" ]]; then
+      SITE_HASH=$(docker run --rm caddy:2-alpine caddy hash-password --plaintext "$WEBSITE_PASSWORD")
+      SITE_GUARD="basic_auth {
+		$WEBSITE_USER $SITE_HASH
+	}"
+    fi
     echo "$DOMAIN, www.$DOMAIN {
 	import common
+	$SITE_GUARD
 	root * /srv/site
 	try_files {path} /index.html
 	file_server
@@ -227,7 +248,10 @@ install -m 0755 "$HERE/backup.sh" /usr/local/bin/tadfuq-backup
 echo "0 2 * * * root /usr/local/bin/tadfuq-backup $HERE >> /var/log/tadfuq-backup.log 2>&1" > /etc/cron.d/tadfuq-backup
 
 say "Done"
-[[ "$WEBSITE" == yes ]] && echo "  Public website:              https://$DOMAIN"
+if [[ "$WEBSITE" == yes ]]; then
+  if [[ -n "$WEBSITE_USER" ]]; then echo "  Website:                     https://$DOMAIN   (sign-in: $WEBSITE_USER / see WEBSITE_PASSWORD in deploy/.env)"
+  else echo "  Public website:              https://$DOMAIN"; fi
+fi
 echo "  Customer portal:             https://app.$DOMAIN"
 echo "  Employee portal:             https://admin.$DOMAIN"
 if [[ "$MODE" == demo ]]; then

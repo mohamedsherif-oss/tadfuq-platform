@@ -42,7 +42,7 @@ sudo deploy/add-staff.sh head1 head@example.com head_of_credit
 - In the employee portal, a credit officer opens the application, starts the credit review and proposes a limit; a different person with `head_of_credit` approves it in Approvals. The company then sees its limit. Financing stays off (no licence yet).
 - The pilot stores real people's IDs and documents. The installer asks you to confirm the server's location first (FRA Decree 139: customer data in Egypt). Switching an existing demo server to pilot offers to empty the database.
 
-Add `--no-website` if the public website lives on another host. Add `--with-fineract` to run the Fineract loan core as well (then run `infra/fineract/setup.sh`, put the ids in `deploy/.env` and set `LOAN_CORE=fineract`).
+Add `--no-website` if the public website lives on another host, or `--website-login user:password` to hide the website behind a sign-in box until launch (`--website-login off` opens it again; the choice is kept in `deploy/.env`). Add `--with-fineract` to run the Fineract loan core as well (then run `infra/fineract/setup.sh`, put the ids in `deploy/.env` and set `LOAN_CORE=fineract`).
 
 ## Day to day
 

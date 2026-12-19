@@ -27,8 +27,8 @@ const buyer = (over: Partial<Counterparty> = {}): Counterparty => ({
   id: 'b1', taxRegistrationNo: '300000009', legalName: 'Buyer', blocked: false, defaultPaymentTermsDays: 60, ...over,
 });
 const sme: Sme = {
-  id: 's1', legalName: 'SME', taxRegistrationNo: '200000009', etaOnboardedOn: '2024-01-01', iscoreScore: 700,
-  kycStatus: 'verified', createdAt: TODAY,
+  id: 's1', legalName: 'SME', taxRegistrationNo: '200000009', status: 'active', etaOnboardedOn: '2024-01-01', iscoreScore: 700,
+  kycStatus: 'verified', createdAt: TODAY, facility: { status: 'active', limitPiastres: 100_000_000 * 100, reviewDueOn: '2027-06-30' },
 };
 const invoice = (over: Partial<Invoice> = {}): Invoice => ({
   id: 'i1', smeId: 's1', etaUuid: 'u1', docType: 'I', etaStatus: 'Valid', direction: 'receivable', counterpartyId: 'b1',
@@ -76,7 +76,7 @@ describe('credit engine', () => {
     expect(r.reasons.join(' | ')).toMatch(/Cancelled/);
     expect(r.reasons.join(' | ')).toMatch(/already financed/);
     expect(r.reasons.join(' | ')).toMatch(/identity checks/);
-    expect(r.reasons.join(' | ')).toMatch(/below the 7-day minimum/);
+    expect(r.reasons.join(' | ')).toMatch(/below the 15-day minimum/);
     expect(r.advancePiastres).toBe(0);
   });
 
@@ -88,6 +88,34 @@ describe('credit engine', () => {
     });
     expect(r.eligible).toBe(false);
     expect(r.reasons).toContain('Financing this invoice would exceed the buyer limit');
+  });
+
+  it('prices collection route 1 higher advance, lower margin, and only for registered buyers', () => {
+    const base = { invoice: invoice(), adjustments: [], sme, smeInvoices: sellerInvoices, buyerHistory: history(2), buyerExposurePiastres: 0,
+      alreadyFinanced: false, today: TODAY, policy: defaultCreditPolicy };
+    const direct = assessInvoice({ ...base, buyer: buyer({ iscoreBand: 'A', buyerPortalStatus: 'registered' }), route: 'buyer_direct' });
+    expect(direct.eligible).toBe(true);
+    expect(direct.advanceRateBps).toBe(9_500);                         // 90% + 10 points, capped at 95%
+    expect(direct.annualRateBps).toBe(defaultCreditPolicy.costOfFundsBps + defaultCreditPolicy.riskMarginBps.A - defaultCreditPolicy.buyerDirect.marginDiscountBps);
+    const notRegistered = assessInvoice({ ...base, buyer: buyer({ iscoreBand: 'A' }), route: 'buyer_direct' });
+    expect(notRegistered.reasons.join()).toMatch(/not registered on the Buyer Portal/);
+    // Grade D: declined on route 2, financed on route 1.
+    const weak = { ...base, buyerHistory: history(70), smeInvoices: [] as Invoice[], sme: { ...sme, etaOnboardedOn: '2026-04-01', iscoreScore: 300, facility: { ...sme.facility!, sellerScore: 5 } } };
+    const d2 = assessInvoice({ ...weak, buyer: buyer({ iscoreBand: 'E' }) });
+    const d1 = assessInvoice({ ...weak, buyer: buyer({ iscoreBand: 'E', buyerPortalStatus: 'registered' }), route: 'buyer_direct' });
+    expect(d2.grade).toBe('D');
+    expect(d2.eligible).toBe(false);
+    expect(d1.reasons.filter((r) => /threshold/.test(r))).toEqual([]);
+    expect(d1.advanceRateBps).toBe(defaultCreditPolicy.buyerDirect.gradeDAdvanceBps);
+  });
+
+  it('enforces the SME facility: active, within limit, review not overdue', () => {
+    const base = { invoice: invoice(), adjustments: [], smeInvoices: sellerInvoices, buyer: buyer({ iscoreBand: 'A' }), buyerHistory: history(2),
+      buyerExposurePiastres: 0, alreadyFinanced: false, today: TODAY, policy: defaultCreditPolicy };
+    expect(assessInvoice({ ...base, sme: { ...sme, facility: undefined } }).reasons.join()).toMatch(/no active financing facility/);
+    expect(assessInvoice({ ...base, sme: { ...sme, facility: { status: 'active', limitPiastres: 50_000_000, reviewDueOn: '2026-11-01' } } }).reasons.join()).toMatch(/review is overdue/);
+    const full = assessInvoice({ ...base, sme: { ...sme, facility: { status: 'active', limitPiastres: 50_000_000, reviewDueOn: '2027-06-01' } }, smeOutstandingPiastres: 10_000_000 });
+    expect(full.reasons.join()).toMatch(/credit limit of EGP 500,000/);
   });
 
   it('maps scores to grades', () => {

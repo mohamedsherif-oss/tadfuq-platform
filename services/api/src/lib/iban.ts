@@ -24,3 +24,6 @@ export function makeEgyptianIban(body25: string): string {
   const check = String(98 - remainder).padStart(2, '0');
   return `EG${check}${body25}`;
 }
+
+/** For screens and messages: never show or log a full IBAN. */
+export const maskIban = (iban: string) => (iban.length > 8 ? `${iban.slice(0, 4)} •••• ${iban.slice(-4)}` : '••••');

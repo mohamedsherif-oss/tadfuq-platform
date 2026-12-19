@@ -12,6 +12,8 @@ ENV NODE_ENV=production
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY package.json ./
+# Migrations are mounted or copied to /app/migrations (see docker-compose.yml).
+ENV MIGRATIONS_DIR=/app/migrations
 USER node
 EXPOSE 3000
 CMD ["node", "dist/main.js"]

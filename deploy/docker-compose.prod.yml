@@ -1,0 +1,147 @@
+# Tadfuq on a single server: run through deploy/install.sh, which writes deploy/.env and deploy/generated/.
+# Only Caddy is reachable from outside (80/443). Databases, Redis and the services stay on the internal network.
+name: tadfuq
+
+x-api-env: &api-env
+  NODE_ENV: development              # demo/staging/pilot: partner systems are simulated (production needs Cequens, Odoo, ...)
+  SEED_DEMO: ${SEED_DEMO:-true}
+  SHOW_SIMULATED: ${SHOW_SIMULATED:-false}
+  FINANCING_ENABLED: ${FINANCING_ENABLED:-true}
+  PORT: "3000"
+  ETA_MODE: ${ETA_MODE:-mock}
+  FORECAST_URL: http://forecast:8000
+  DATABASE_URL: postgres://tadfuq:${DB_PASSWORD}@db:5432/tadfuq
+  REDIS_URL: redis://redis:6379
+  AUTH_MODE: ${AUTH_MODE}
+  KEYCLOAK_URL: https://auth.${DOMAIN}
+  KEYCLOAK_ADMIN_CLIENT_SECRET: ${API_KC_ADMIN_SECRET:-}   # empty in demo: accounts are simulated
+  FIELD_ENCRYPTION_KEY: ${FIELD_ENCRYPTION_KEY}
+  DOCUMENT_DIR: /app/documents
+  LOAN_CORE: ${LOAN_CORE:-mock}
+  FINERACT_URL: http://fineract:8443/fineract-provider/api/v1
+  FINERACT_USERNAME: mifos
+  FINERACT_PASSWORD: password
+  CEQUENS_TOKEN: ${CEQUENS_TOKEN:-}
+  SMS_SENDER: ${SMS_SENDER:-Tadfuq}
+
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: tadfuq
+      POSTGRES_USER: tadfuq
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ../infra/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tadfuq"]
+      interval: 5s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [redisdata:/data]
+
+  forecast:
+    build: ../services/forecast
+    restart: unless-stopped
+
+  api:
+    build: ../services/api
+    restart: unless-stopped
+    environment: *api-env
+    volumes:
+      - ../db/migrations:/app/migrations:ro
+      - documents:/app/documents
+    extra_hosts: ["auth.${DOMAIN}:host-gateway"]
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_started }
+      forecast: { condition: service_started }
+
+  worker:
+    build: ../services/api
+    restart: unless-stopped
+    command: ["node", "dist/worker.js"]
+    environment:
+      <<: *api-env
+      MIGRATE_ON_START: "false"
+      SEED_DEMO: "false"
+    volumes:
+      - ../db/migrations:/app/migrations:ro
+      - documents:/app/documents
+    extra_hosts: ["auth.${DOMAIN}:host-gateway"]
+    depends_on: [api, redis]
+
+  gateway:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.web
+      args:
+        VITE_AUTH_MODE: ${WEB_AUTH_MODE}
+        VITE_KEYCLOAK_URL: https://auth.${DOMAIN}
+    restart: unless-stopped
+    ports: ["80:80", "443:443", "443:443/udp"]
+    environment:
+      DOMAIN: ${DOMAIN}
+      ACME_EMAIL: ${ACME_EMAIL}
+    volumes:
+      - ./generated/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+      - caddyconfig:/config
+    depends_on: [api]
+
+  # Staging only (real sign-in). Started with --profile keycloak.
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2
+    profiles: ["keycloak"]
+    restart: unless-stopped
+    command: ["start", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_ADMIN_PASSWORD}
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://db:5432/keycloak
+      KC_DB_USERNAME: tadfuq
+      KC_DB_PASSWORD: ${DB_PASSWORD}
+      KC_HOSTNAME: https://auth.${DOMAIN}
+      KC_HTTP_ENABLED: "true"
+      KC_PROXY_HEADERS: xforwarded
+      KC_HEALTH_ENABLED: "true"
+      KC_API_ADMIN_SECRET: ${KC_API_ADMIN_SECRET}
+    volumes:
+      - ./generated/realms:/opt/keycloak/data/import:ro
+    depends_on:
+      db: { condition: service_healthy }
+
+  # Optional loan core. Started with --profile fineract; then run infra/fineract/setup.sh and set LOAN_CORE=fineract.
+  fineract:
+    image: apache/fineract:latest
+    profiles: ["fineract"]
+    restart: unless-stopped
+    environment:
+      FINERACT_HIKARI_DRIVER_SOURCE_CLASS_NAME: org.postgresql.Driver
+      FINERACT_HIKARI_JDBC_URL: jdbc:postgresql://db:5432/fineract_tenants
+      FINERACT_HIKARI_USERNAME: tadfuq
+      FINERACT_HIKARI_PASSWORD: ${DB_PASSWORD}
+      FINERACT_DEFAULT_TENANTDB_HOSTNAME: db
+      FINERACT_DEFAULT_TENANTDB_PORT: "5432"
+      FINERACT_DEFAULT_TENANTDB_UID: tadfuq
+      FINERACT_DEFAULT_TENANTDB_PWD: ${DB_PASSWORD}
+      FINERACT_DEFAULT_TENANTDB_NAME: fineract_default
+      FINERACT_DEFAULT_TENANTDB_TIMEZONE: Africa/Cairo
+      FINERACT_SERVER_SSL_ENABLED: "false"
+      FINERACT_SERVER_PORT: "8443"
+    depends_on:
+      db: { condition: service_healthy }
+
+volumes:
+  pgdata:
+  redisdata:
+  documents:
+  caddydata:
+  caddyconfig:

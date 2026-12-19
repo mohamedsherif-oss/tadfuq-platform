@@ -1,0 +1,17 @@
+code,name,name_ar,account_type,tadfuq_key
+110100,"Collection account (bank)","حساب التحصيل (بنك)",asset_cash,collectionBank
+110200,"Operating and disbursement account (bank)","حساب التشغيل والصرف (بنك)",asset_cash,operatingBank
+120100,"Factoring receivables (advances)","مدينو التخصيم (تمويلات)",asset_current,receivables
+120200,"Late interest receivable","فوائد تأخير مستحقة",asset_current,lateInterestReceivable
+210100,"Bank borrowings: funding lines","قروض بنكية: خطوط التمويل",liability_current,borrowings
+220100,"Unearned discount income","إيرادات خصم مؤجلة",liability_current,unearnedDiscount
+220200,"Rebates payable to SMEs","مبالغ مستحقة الرد للعملاء",liability_current,rebatesPayable
+220300,"Unidentified receipts (suspense)","متحصلات غير محددة (حساب معلق)",liability_current,suspense
+220400,"Credit insurance premiums payable","أقساط تأمين ائتمان مستحقة",liability_current,insurancePayable
+220500,"VAT output on fees","ضريبة القيمة المضافة على الرسوم",liability_current,vatOutput
+410100,"Discount income","إيرادات الخصم",income,discountIncome
+410200,"Service fee income","إيرادات رسوم الخدمة",income,feeIncome
+410300,"Late interest income","إيرادات فوائد التأخير",income,lateInterestIncome
+410400,"Recoveries on written-off advances","متحصلات من ديون معدومة",income,recoveries
+510100,"Credit losses","خسائر ائتمانية",expense,creditLosses
+510200,"Credit insurance premiums","أقساط تأمين الائتمان",expense,insuranceExpense

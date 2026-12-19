@@ -236,6 +236,9 @@ fi
 
 say "Building and starting (the first build takes 5 to 15 minutes)"
 "${DC[@]}" up -d --build --remove-orphans
+# The gateway reads its Caddyfile only at start: load the one just written (sign-in boxes, sites).
+"${DC[@]}" exec -T gateway caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile \
+  || "${DC[@]}" restart gateway
 
 say "Waiting for the API"
 for i in $(seq 1 60); do
